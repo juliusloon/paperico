@@ -9,6 +9,7 @@ enum KeychainStore {
     enum Account: String, CaseIterable, Sendable {
         case llmApiKey = "llm.api-key"
         case mineruToken = "mineru.token"
+        case chemistryToken = "mineru.chem-token"
         case mcpToken = "mcp.access-token"
     }
 

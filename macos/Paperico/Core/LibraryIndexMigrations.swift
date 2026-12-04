@@ -18,7 +18,7 @@ enum LibraryIndexMigrations {
     /// 之所以必须升版本而不是靠"旧版忽略未知键"——Swift 合成 Codable 会忽略未知键，
     /// 所以 1.0.x **能读** 1.1.0 写出的库；但它写回 `library.json` 时会静默丢掉新字段，
     /// 降级即丢数据。单向升级让用户收到明确的"请升级"提示。
-    static let current = 2
+    static let current = 3
 
     static func migrate(_ index: inout LibraryIndex, from version: Int) throws {
         guard version < current else { return }
@@ -27,6 +27,8 @@ enum LibraryIndexMigrations {
             switch remaining {
             case 1:
                 migrateV1ToV2(&index)
+            case 2:
+                migrateV2ToV3(&index)
             default:
                 throw PipelineError("论文库索引版本 \(remaining) 没有可用的迁移路径，请升级 Paperico。", .storageFailed)
             }
@@ -44,5 +46,16 @@ enum LibraryIndexMigrations {
             index.papers[i].arxivId = record.arxivId
             index.papers[i].metaSource = record.metaSource
         }
+    }
+
+    /// v3 adds collection memberships. Apply the same normalization to retained papers.
+    private static func migrateV2ToV3(_ index: inout LibraryIndex) {
+        let validIds = Set(index.projects.map(\.id))
+        func normalize(_ paper: inout PaperListItem) {
+            paper.additionalProjectIds = Array(Set(paper.additionalProjectIds)
+                .intersection(validIds).subtracting(paper.projectId.map { [$0] } ?? [])).sorted()
+        }
+        for i in index.papers.indices { normalize(&index.papers[i]) }
+        for i in index.trash.indices { normalize(&index.trash[i].paper) }
     }
 }

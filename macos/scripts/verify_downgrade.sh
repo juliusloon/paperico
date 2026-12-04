@@ -10,11 +10,16 @@
 #
 # 用法：
 #   macos/scripts/verify_downgrade.sh                # 默认对比基线提交 aeb6878（1.0.1）
-#   macos/scripts/verify_downgrade.sh <git-ref>      # 对比任意历史版本
+#   macos/scripts/verify_downgrade.sh <git-ref> [target-schema]  # 对比历史版本与目标 schema
 set -euo pipefail
 
 PAPERICO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REFERENCE_REF="${1:-aeb6878}"
+TARGET_SCHEMA="${2:-2}"
+if [[ ! "$TARGET_SCHEMA" =~ ^[0-9]+$ ]] || (( TARGET_SCHEMA < 2 )); then
+  echo "target schema must be an integer greater than one" >&2
+  exit 2
+fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -23,7 +28,7 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [[ "$(xcode-select -p 2>/dev/null)" == /Librar
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 
-echo "==> 取 $REFERENCE_REF 的 1.0.x 解码源码"
+echo "==> 取 $REFERENCE_REF 的解码源码"
 for file in Core/LibraryIndex.swift Models/Models.swift Core/ServiceErrors.swift \
             Models/PaperStatus.swift Core/MethodGroup.swift; do
   target="$WORK/$(basename "$file")"
@@ -32,6 +37,11 @@ for file in Core/LibraryIndex.swift Models/Models.swift Core/ServiceErrors.swift
     exit 0
   fi
 done
+
+EXTRA_SOURCES=("$WORK/main.swift")
+if git -C "$PAPERICO_ROOT" show "$REFERENCE_REF:macos/Paperico/Core/LibraryIndexMigrations.swift" > "$WORK/LibraryIndexMigrations.swift" 2>/dev/null; then
+  EXTRA_SOURCES+=("$WORK/LibraryIndexMigrations.swift")
+fi
 
 cat > "$WORK/main.swift" <<'SWIFT'
 import Foundation
@@ -47,37 +57,41 @@ let v2 = """
   "error_message":"","doi":"10.5555/x","arxiv_id":null,"meta_source":"auto"}],
  "sha_by_paper_id":{}}
 """
-let v1 = #"{"schema_version":1,"projects":[],"papers":[],"sha_by_paper_id":{}}"#
+let targetSchema = Int(CommandLine.arguments[1])!
+let control = "{\"schema_version\":\(targetSchema - 1),\"projects\":[],\"papers\":[],\"sha_by_paper_id\":{}}"
+var target = try JSONSerialization.jsonObject(with: Data(v2.utf8)) as! [String: Any]
+target["schema_version"] = targetSchema
+let targetData = try JSONSerialization.data(withJSONObject: target)
 
 let decoder = JSONDecoder()
 decoder.keyDecodingStrategy = .convertFromSnakeCase
 
 // 对照组：v1 必须被接受，否则"拒绝 v2"没有说服力。
 do {
-    _ = try decoder.decode(LibraryIndex.self, from: Data(v1.utf8))
-    print("CONTROL_OK: 1.0.x 接受 v1 库")
+    _ = try decoder.decode(LibraryIndex.self, from: Data(control.utf8))
+    print("CONTROL_OK: 参照版本接受 schema \(targetSchema - 1) 库")
 } catch {
-    print("CONTROL_FAIL: 1.0.x 竟然拒绝了 v1 库 —— 参照实现不对")
+    print("CONTROL_FAIL: 参照版本无法读取对照库")
     exit(1)
 }
 
 // 关键断言：v2 必须被明确拒绝，且提示要求升级。
 do {
-    _ = try decoder.decode(LibraryIndex.self, from: Data(v2.utf8))
-    print("FAIL: 1.0.x 接受了 v2 库 —— 降级会静默丢弃 doi/arxiv_id/meta_source")
+    _ = try decoder.decode(LibraryIndex.self, from: targetData)
+    print("FAIL: 参照版本接受了 schema \(targetSchema) 库")
     exit(1)
 } catch let error as PipelineError {
     guard error.message.contains("请升级") else {
         print("FAIL: 拒绝了但提示不明确：\(error.message)")
         exit(1)
     }
-    print("PASS: 1.0.x 明确拒绝 v2 库 -> \(error.errorCode.rawValue) / \(error.message)")
+    print("PASS: 参照版本明确拒绝 schema \(targetSchema) 库 -> \(error.errorCode.rawValue) / \(error.message)")
 }
 SWIFT
 
-echo "==> 编译 1.0.x 参照实现"
+echo "==> 编译参照实现"
 swiftc -o "$WORK/v101test" "$WORK"/LibraryIndex.swift "$WORK"/Models.swift "$WORK"/ServiceErrors.swift \
-  "$WORK"/PaperStatus.swift "$WORK"/MethodGroup.swift "$WORK/main.swift"
+  "$WORK"/PaperStatus.swift "$WORK"/MethodGroup.swift "${EXTRA_SOURCES[@]}"
 
 echo "==> 运行"
-"$WORK/v101test"
+"$WORK/v101test" "$TARGET_SCHEMA"

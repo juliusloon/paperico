@@ -577,6 +577,9 @@ struct SettingsPage: View {
             .padding(.horizontal, 14)
             .frame(minHeight: 52)
 
+            Divider()
+            ChemistryConnectionSettings()
+
         }
     }
 

@@ -147,43 +147,133 @@ actor PaperLibrary {
 
     // MARK: - 项目
 
-    func createProject(name: String, description: String) throws -> ProjectGroup {
+    func createProject(name: String, description: String,
+                       kind: LiteratureCollectionKind = .project,
+                       parentId: String? = nil, topicTags: [String] = []) throws -> ProjectGroup {
         let name = try GroupName.validate(name, existing: index.projects.map(\.name))
+        try validateCollectionParent(parentId, for: nil)
         let project = ProjectGroup(
             id: Self.newId(), name: name, description: description,
-            colorTag: "", paperCount: 0, createdAt: Self.now()
+            colorTag: "", paperCount: 0, createdAt: Self.now(),
+            kind: kind, parentId: parentId, topicTags: topicTags
         )
         index.projects.append(project)
         try persistIndex()
         return project
     }
 
+    /// Includes descendants so collection counts and filtered queries use the same scope.
+    func collectionScope(_ id: String) -> Set<String> {
+        var scope: Set<String> = [id]
+        var frontier = [id]
+        while let parent = frontier.popLast() {
+            for child in index.projects where child.parentId == parent && !scope.contains(child.id) {
+                scope.insert(child.id)
+                frontier.append(child.id)
+            }
+        }
+        return scope
+    }
+
     func listProjects() -> [ProjectGroup] {
         index.projects.map { project in
             var updated = project
-            updated.paperCount = index.papers.filter { $0.projectId == project.id }.count
+            let scope = collectionScope(project.id)
+            updated.paperCount = index.papers.filter { !$0.collectionIds.isDisjoint(with: scope) }.count
             return updated
         }
     }
 
     func updateProject(id: String, name: String, description: String) throws -> ProjectGroup {
         guard let projectIndex = index.projects.firstIndex(where: { $0.id == id }) else {
-            throw PipelineError("Project not found", .internalError)
+            throw PipelineError("文献集不存在", .internalError)
         }
-        var project = index.projects[projectIndex]
-        project.name = try GroupName.validate(name, existing: index.projects.filter { $0.id != id }.map(\.name))
-        project.description = description
-        index.projects[projectIndex] = project
+        index.projects[projectIndex].name = try GroupName.validate(
+            name, existing: index.projects.filter { $0.id != id }.map(\.name))
+        index.projects[projectIndex].description = description
         try persistIndex()
-        return listProjects().first { $0.id == id } ?? project
+        return listProjects().first { $0.id == id } ?? index.projects[projectIndex]
+    }
+
+    func configureProject(id: String, kind: LiteratureCollectionKind,
+                          parentId: String?, topicTags: [String]) throws {
+        guard let position = index.projects.firstIndex(where: { $0.id == id }) else {
+            throw PipelineError("文献集不存在")
+        }
+        try validateCollectionParent(parentId, for: id)
+        index.projects[position].kind = kind
+        index.projects[position].parentId = parentId
+        index.projects[position].topicTags = Array(Set(topicTags.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty })).sorted()
+        try persistIndex()
+    }
+
+    private func validateCollectionParent(_ parentId: String?, for id: String?) throws {
+        guard let parentId else { return }
+        guard index.projects.contains(where: { $0.id == parentId }), parentId != id else {
+            throw PipelineError("请选择存在的其他文献集作为父级。")
+        }
+        if let id, collectionScope(id).contains(parentId) {
+            throw PipelineError("父级文献集会形成循环。")
+        }
+        var depth = 1
+        var ancestor: String? = parentId
+        var visited = Set<String>()
+        while let current = ancestor {
+            guard visited.insert(current).inserted else { throw PipelineError("文献集层级包含循环。") }
+            depth += 1
+            ancestor = index.projects.first { $0.id == current }?.parentId
+        }
+        // Moving a subtree must account for its deepest existing descendant.
+        let subtreeDepth: Int
+        if let id {
+            var depths = [id: 0]
+            var frontier = [id]
+            while let parent = frontier.popLast() {
+                for child in index.projects where child.parentId == parent && depths[child.id] == nil {
+                    depths[child.id] = (depths[parent] ?? 0) + 1
+                    frontier.append(child.id)
+                }
+            }
+            subtreeDepth = depths.values.max() ?? 0
+        } else { subtreeDepth = 0 }
+        guard depth + subtreeDepth <= 3 else { throw PipelineError("文献集最多支持三层。") }
     }
 
     func deleteProject(id: String) throws {
-        // 删除分组但保留论文(对齐后端 unlink 语义)。
-        for i in index.papers.indices where index.papers[i].projectId == id {
-            index.papers[i].projectId = nil
+        func unlink(_ paper: inout PaperListItem) {
+            if paper.projectId == id { paper.projectId = nil }
+            paper.additionalProjectIds.removeAll { $0 == id }
+        }
+        for i in index.papers.indices { unlink(&index.papers[i]) }
+        for i in index.trash.indices { unlink(&index.trash[i].paper) }
+        for i in index.projects.indices where index.projects[i].parentId == id {
+            index.projects[i].parentId = nil
         }
         index.projects.removeAll { $0.id == id }
+        try persistIndex()
+    }
+
+    @discardableResult
+    func addPapers(paperIds: [String], toProject projectId: String) throws -> Int {
+        guard index.projects.contains(where: { $0.id == projectId }) else {
+            throw PipelineError("文献集不存在")
+        }
+        var added = 0
+        for id in Set(paperIds) {
+            guard let i = paperRecord(id), !index.papers[i].collectionIds.contains(projectId) else { continue }
+            index.papers[i].additionalProjectIds.append(projectId)
+            added += 1
+        }
+        try persistIndex()
+        return added
+    }
+
+    func removePaper(id: String, fromProject projectId: String) throws {
+        guard let i = paperRecord(id) else { throw PipelineError("论文不存在") }
+        if index.papers[i].projectId == projectId { index.papers[i].projectId = nil }
+        index.papers[i].additionalProjectIds.removeAll { $0 == projectId }
         try persistIndex()
     }
 
@@ -341,8 +431,9 @@ actor PaperLibrary {
 
     func listPapers(projectId: String? = nil, status: String? = nil, q: String? = nil) -> [PaperListItem] {
         let query = q?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scope = projectId.flatMap { $0.isEmpty ? nil : collectionScope($0) }
         return index.papers.filter { paper in
-            if let projectId, !projectId.isEmpty, paper.projectId != projectId { return false }
+            if let scope, paper.collectionIds.isDisjoint(with: scope) { return false }
             if let status, !status.isEmpty, paper.status != status { return false }
             if let query, !query.isEmpty,
                !paper.title.localizedCaseInsensitiveContains(query),
@@ -383,6 +474,12 @@ actor PaperLibrary {
 
     func writeBlocks(paperId: String, blocks: [Block]) throws {
         try requirePaper(paperId)
+        if let main = try sourceDocuments(paperId: paperId).first(where: { $0.role == .main }) {
+            if let previous: [Block] = try LibraryFiles.readJSON(blocksFile(paperId), decoder: decoder) {
+                try snapshotDocument(paperId: paperId, documentId: main.id, blocks: previous)
+            }
+            try snapshotDocument(paperId: paperId, documentId: main.id, blocks: blocks)
+        }
         try LibraryFiles.writeJSON(blocks, to: blocksFile(paperId), encoder: encoder)
     }
 
@@ -457,10 +554,14 @@ actor PaperLibrary {
     }
 
     func movePapers(paperIds: [String], projectId: String?) throws -> Int {
+        if let projectId, !index.projects.contains(where: { $0.id == projectId }) {
+            throw PipelineError("文献集不存在")
+        }
         var moved = 0
-        for paperId in paperIds {
+        for paperId in Set(paperIds) {
             guard let i = paperRecord(paperId) else { continue }
             index.papers[i].projectId = projectId
+            index.papers[i].additionalProjectIds.removeAll { $0 == projectId }
             moved += 1
         }
         try persistIndex()
@@ -560,6 +661,9 @@ actor PaperLibrary {
         if let projectId = record.projectId, !index.projects.contains(where: { $0.id == projectId }) {
             record.projectId = nil
         }
+        let validCollections = Set(index.projects.map(\.id))
+        record.additionalProjectIds = Array(Set(record.additionalProjectIds)
+            .intersection(validCollections).subtracting(record.projectId.map { [$0] } ?? [])).sorted()
         if record.statusEnum.isActive {
             record.status = "error"
             record.errorMessage = "处理已停止，可重新解析或重新翻译。"
@@ -602,7 +706,8 @@ actor PaperLibrary {
         for (key, entries) in grouped {
             var paperIds = Array(Set(entries.map(\.paperId))).sorted()
             if let projectId, !projectId.isEmpty {
-                paperIds = paperIds.filter { pid in paper(id: pid)?.projectId == projectId }
+                let visibleIds = Set(listPapers(projectId: projectId).map(\.id))
+                paperIds = paperIds.filter { visibleIds.contains($0) }
                 if paperIds.isEmpty { continue }
             }
             var papers: [MethodIndexPaper] = []

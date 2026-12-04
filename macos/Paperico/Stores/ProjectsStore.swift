@@ -9,6 +9,7 @@ final class ProjectsStore {
     private let library: PaperLibrary
 
     var projects: [ProjectGroup] = []
+    var totalPaperCount = 0
 
     init(library: PaperLibrary) {
         self.library = library
@@ -16,12 +17,15 @@ final class ProjectsStore {
 
     func fetch() async {
         projects = await library.listProjects()
+        totalPaperCount = await library.listPapers().count
     }
 
     @discardableResult
-    func create(name: String, description: String = "") async throws -> ProjectGroup {
-        let created = try await library.createProject(name: name, description: description)
-        projects = await library.listProjects()
+    func create(name: String, description: String = "", kind: LiteratureCollectionKind = .project,
+                parentId: String? = nil, topicTags: [String] = []) async throws -> ProjectGroup {
+        let created = try await library.createProject(name: name, description: description,
+            kind: kind, parentId: parentId, topicTags: topicTags)
+        await fetch()
         return created
     }
 

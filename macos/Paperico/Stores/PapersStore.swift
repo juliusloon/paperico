@@ -51,16 +51,12 @@ final class PapersStore {
     func movePapers(paperIds: [String], projectId: String?) async throws {
         guard !paperIds.isEmpty else { return }
         _ = try await library.movePapers(paperIds: paperIds, projectId: projectId)
-        let selected = Set(paperIds)
-        if let current = filter.projectId, !current.isEmpty, current != projectId {
-            papers.removeAll { selected.contains($0.id) }
-        } else {
-            papers = papers.map { paper in
-                var p = paper
-                if selected.contains(p.id) { p.projectId = projectId }
-                return p
-            }
-        }
+        await fetch()
+    }
+
+    func addPapers(paperIds: [String], toProject projectId: String) async throws {
+        _ = try await library.addPapers(paperIds: paperIds, toProject: projectId)
+        await fetch()
     }
 
     func renamePaper(id: String, title: String) async throws {

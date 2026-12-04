@@ -3,6 +3,12 @@ import Foundation
 // MARK: - Data types matching backend schemas
 // Decoder uses .convertFromSnakeCase, so Swift names are camelCase mirrors of snake_case fields.
 
+enum LiteratureCollectionKind: String, Codable, CaseIterable, Sendable {
+    case project, domain
+
+    var label: String { self == .project ? "项目文献集" : "领域文献集" }
+}
+
 struct ProjectGroup: Codable, Hashable, Identifiable, Sendable {
     var id: String
     var name: String
@@ -10,6 +16,40 @@ struct ProjectGroup: Codable, Hashable, Identifiable, Sendable {
     var colorTag: String
     var paperCount: Int
     var createdAt: String
+    var kind: LiteratureCollectionKind
+    var parentId: String?
+    var topicTags: [String]
+
+    init(id: String, name: String, description: String, colorTag: String,
+         paperCount: Int, createdAt: String, kind: LiteratureCollectionKind = .project,
+         parentId: String? = nil, topicTags: [String] = []) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.colorTag = colorTag
+        self.paperCount = paperCount
+        self.createdAt = createdAt
+        self.kind = kind
+        self.parentId = parentId
+        self.topicTags = topicTags
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, description, colorTag, paperCount, createdAt, kind, parentId, topicTags
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        description = try values.decode(String.self, forKey: .description)
+        colorTag = try values.decode(String.self, forKey: .colorTag)
+        paperCount = try values.decode(Int.self, forKey: .paperCount)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+        kind = try values.decodeIfPresent(LiteratureCollectionKind.self, forKey: .kind) ?? .project
+        parentId = try values.decodeIfPresent(String.self, forKey: .parentId)
+        topicTags = try values.decodeIfPresent([String].self, forKey: .topicTags) ?? []
+    }
 }
 
 struct PaperListItem: Codable, Hashable, Identifiable, Sendable {
@@ -21,6 +61,7 @@ struct PaperListItem: Codable, Hashable, Identifiable, Sendable {
     var domainTags: [String]
     var status: String
     var projectId: String?
+    var additionalProjectIds: [String] = []
     var sourceType: String
     var originalFileName: String
     var createdAt: String
@@ -53,7 +94,8 @@ struct PaperListItem: Codable, Hashable, Identifiable, Sendable {
         originalFileName: String, createdAt: String, lastOpenedAt: String?, tldr: String,
         narrativeSummary: String, contributions: [String], difficultyEstimate: String,
         venue: String, errorMessage: String, errorCode: String?,
-        doi: String? = nil, arxivId: String? = nil, metaSource: String = MetaSource.local
+        doi: String? = nil, arxivId: String? = nil, metaSource: String = MetaSource.local,
+        additionalProjectIds: [String] = []
     ) {
         self.id = id
         self.title = title
@@ -63,6 +105,7 @@ struct PaperListItem: Codable, Hashable, Identifiable, Sendable {
         self.domainTags = domainTags
         self.status = status
         self.projectId = projectId
+        self.additionalProjectIds = additionalProjectIds
         self.sourceType = sourceType
         self.originalFileName = originalFileName
         self.createdAt = createdAt
@@ -82,7 +125,7 @@ struct PaperListItem: Codable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, titleZh, authors, year, domainTags, status, projectId
         case sourceType, originalFileName, createdAt, lastOpenedAt, tldr
-        case narrativeSummary, contributions, difficultyEstimate, venue
+        case narrativeSummary, contributions, difficultyEstimate, venue, additionalProjectIds
         case errorMessage, errorCode, doi, arxivId, metaSource
     }
 
@@ -98,6 +141,7 @@ struct PaperListItem: Codable, Hashable, Identifiable, Sendable {
         domainTags = try values.decodeIfPresent([String].self, forKey: .domainTags) ?? []
         status = try values.decode(String.self, forKey: .status)
         projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
+        additionalProjectIds = try values.decodeIfPresent([String].self, forKey: .additionalProjectIds) ?? []
         sourceType = try values.decode(String.self, forKey: .sourceType)
         originalFileName = try values.decodeIfPresent(String.self, forKey: .originalFileName) ?? ""
         createdAt = try values.decode(String.self, forKey: .createdAt)
@@ -112,6 +156,10 @@ struct PaperListItem: Codable, Hashable, Identifiable, Sendable {
         doi = try values.decodeIfPresent(String.self, forKey: .doi)
         arxivId = try values.decodeIfPresent(String.self, forKey: .arxivId)
         metaSource = try values.decodeIfPresent(String.self, forKey: .metaSource) ?? MetaSource.local
+    }
+
+    var collectionIds: Set<String> {
+        Set(additionalProjectIds).union(projectId.map { [$0] } ?? [])
     }
 }
 

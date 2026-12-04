@@ -30,6 +30,12 @@ struct MinerUConfigCore: Codable, Hashable, Sendable {
     var defaultOptions: MinerUDefaultOptions = MinerUDefaultOptions()
 }
 
+struct ChemistryConfigCore: Codable, Sendable {
+    var baseUrl = "https://mineru.net"
+    var useMinerUToken = true
+    var revision = 0
+}
+
 /// 设置真身在本地:LLM 配置与 MinerU 配置存 UserDefaults,两个密钥存 Keychain。
 /// `settings` 是为既有视图合成的 AppSettings DTO(掩码密钥 + 默认对话预设)。
 @MainActor
@@ -37,11 +43,13 @@ struct MinerUConfigCore: Codable, Hashable, Sendable {
 final class SettingsStore {
     private(set) var llmProfile: LLMProfileConfig
     private(set) var mineruConfig: MinerUConfigCore
+    private(set) var chemistryConfig: ChemistryConfigCore
 
     var settings: AppSettings?
     var loading = false
     private var llmCredential = ""
     private var mineruCredential = ""
+    private var chemistryCredential = ""
     private var lockedAccounts: Set<KeychainStore.Account> = []
     private var credentialVersion: UInt = 0
     private var toolProbe: (base: String, model: String, key: String, supported: Bool?)?
@@ -57,12 +65,15 @@ final class SettingsStore {
     private let defaults: UserDefaults
     private static let llmKey = "paperico:llm-profile"
     private static let mineruKey = "paperico:mineru-config"
+    private static let chemistryKey = "paperico:chemistry-config"
+    private static let mineruRevisionKey = "paperico:mineru-credential-revision"
 
     init(credentials: CredentialStore = .shared, defaults: UserDefaults = .standard) {
         self.credentials = credentials
         self.defaults = defaults
         llmProfile = Self.loadConfig(LLMProfileConfig.self, key: Self.llmKey, defaults: defaults) ?? LLMProfileConfig()
         mineruConfig = Self.loadConfig(MinerUConfigCore.self, key: Self.mineruKey, defaults: defaults) ?? MinerUConfigCore()
+        chemistryConfig = Self.loadConfig(ChemistryConfigCore.self, key: Self.chemistryKey, defaults: defaults) ?? ChemistryConfigCore()
         settings = synthesized
     }
 
@@ -77,6 +88,9 @@ final class SettingsStore {
         }
         if let data = try? JSONEncoder().encode(mineruConfig) {
             defaults.set(data, forKey: Self.mineruKey)
+        }
+        if let data = try? JSONEncoder().encode(chemistryConfig) {
+            defaults.set(data, forKey: Self.chemistryKey)
         }
     }
 
@@ -150,6 +164,7 @@ final class SettingsStore {
         defer { loading = false }
         llmProfile = Self.loadConfig(LLMProfileConfig.self, key: Self.llmKey, defaults: defaults) ?? llmProfile
         mineruConfig = Self.loadConfig(MinerUConfigCore.self, key: Self.mineruKey, defaults: defaults) ?? mineruConfig
+        chemistryConfig = Self.loadConfig(ChemistryConfigCore.self, key: Self.chemistryKey, defaults: defaults) ?? chemistryConfig
         await readSavedCredentials()
     }
 
@@ -162,8 +177,10 @@ final class SettingsStore {
         guard version == credentialVersion else { return }
         let llm = snapshot[.llmApiKey]
         let mineru = snapshot[.mineruToken]
+        let chemistry = snapshot[.chemistryToken]
         if !llm.needsAuthorization { llmCredential = llm.value }
         if !mineru.needsAuthorization { mineruCredential = mineru.value }
+        if !chemistry.needsAuthorization { chemistryCredential = chemistry.value }
         credentialError = snapshot.error
         lockedAccounts = Set(KeychainStore.Account.allCases.filter { snapshot[$0].needsAuthorization })
         settings = synthesized
@@ -209,6 +226,7 @@ final class SettingsStore {
             let token = mineru.apiKey.trimmingCharacters(in: .whitespaces)
             try await credentials.write(token, to: .mineruToken)
             mineruCredential = token
+            defaults.set(defaults.integer(forKey: Self.mineruRevisionKey) + 1, forKey: Self.mineruRevisionKey)
             credentialVersion &+= 1
             lockedAccounts.remove(.mineruToken)
         }
@@ -224,6 +242,55 @@ final class SettingsStore {
     }
 
     // MARK: - 管线取用
+
+    var chemistryCredentialConfigured: Bool { !chemistryClientConfig().token.isEmpty }
+
+    var chemistryCredentialRevision: String {
+        chemistryConfig.useMinerUToken
+            ? "mineru-\(defaults.integer(forKey: Self.mineruRevisionKey))-\(chemistryConfig.revision)"
+            : "chemistry-\(chemistryConfig.revision)"
+    }
+
+    func chemistryClientConfig() -> ChemClient.Configuration {
+        ChemClient.Configuration(baseURL: chemistryConfig.baseUrl,
+            token: chemistryConfig.useMinerUToken ? mineruCredential : chemistryCredential)
+    }
+
+    func chemistryTestConfig(baseUrl: String, useMinerUToken: Bool, apiKey: String) throws -> ChemClient.Configuration {
+        try validateChemistryOrigin(baseUrl, useMinerUToken: useMinerUToken)
+        let token: String
+        if useMinerUToken { token = mineruCredential }
+        else { token = apiKey.isEmpty ? chemistryCredential : apiKey }
+        return ChemClient.Configuration(baseURL: baseUrl, token: token)
+    }
+
+    private func validateChemistryOrigin(_ baseUrl: String, useMinerUToken: Bool) throws {
+        let target = try ChemClient.Configuration(baseURL: baseUrl, token: "").endpoint("")
+        if useMinerUToken {
+            let source = try ServiceURL.endpoint(base: mineruConfig.baseUrl, path: "")
+            guard target.scheme == source.scheme, target.host == source.host, target.port == source.port else {
+                throw PipelineError("沿用 Token 时请使用相同服务域名。其他服务请单独填写对应凭据。")
+            }
+        }
+    }
+
+    func saveChemistry(baseUrl: String, useMinerUToken: Bool, apiKey: String) async throws {
+        let base = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        try validateChemistryOrigin(base, useMinerUToken: useMinerUToken)
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !useMinerUToken, base != chemistryConfig.baseUrl, key.isEmpty {
+            throw PipelineError("更换化学服务地址时，请填写该服务的凭据。")
+        }
+        if !useMinerUToken && !key.isEmpty {
+            try await credentials.write(key, to: .chemistryToken)
+            chemistryCredential = key
+            lockedAccounts.remove(.chemistryToken)
+            credentialVersion &+= 1
+        }
+        chemistryConfig = ChemistryConfigCore(baseUrl: base, useMinerUToken: useMinerUToken,
+                                              revision: chemistryConfig.revision + 1)
+        persist()
+    }
 
     /// 遗留签名：`role` 目前被忽略，任何 role 都返回同一个 `llmProfile`。
     /// 保留参数是为了调用点能表达意图（翻译 / 对话 / 笔记合成），

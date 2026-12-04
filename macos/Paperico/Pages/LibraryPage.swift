@@ -26,6 +26,8 @@ struct LibraryPage: View {
     @State private var statusFilter = "all"
     @State private var sortMode = "recent"
     @State private var targetProjectId = ""
+    @State private var newCollectionKind = LiteratureCollectionKind.project.rawValue
+    @State private var newCollectionParentId = ""
     @State private var moving = false
     @State private var deleting = false
     @State private var actionError = ""
@@ -75,7 +77,7 @@ struct LibraryPage: View {
     }
 
     private var totalProjectPapers: Int {
-        projectsStore.projects.reduce(0) { $0 + $1.paperCount }
+        projectsStore.totalPaperCount
     }
 
     // MARK: body
@@ -194,9 +196,15 @@ struct LibraryPage: View {
     }
 
     private var newProjectForm: some View {
-        WorkspaceGroupEditor(name: $newProjectName, creating: true,
-            onSave: { Task { await createProject() } },
-            onCancel: { showNewProject = false; newProjectName = "" })
+        VStack(alignment: .leading, spacing: 10) {
+            SlidingChoice(selection: $newCollectionKind,
+                options: LiteratureCollectionKind.allCases.map { ($0.rawValue, $0.label) })
+            PillPicker(selection: $newCollectionParentId,
+                options: [("", "根级文献集")] + projectsStore.projects.map { ($0.id, $0.name) }, maxWidth: .infinity)
+            WorkspaceGroupEditor(name: $newProjectName, creating: true,
+                onSave: { Task { await createProject() } },
+                onCancel: { showNewProject = false; newProjectName = "" })
+        }
     }
 
     private var allPapersRow: some View {
@@ -328,6 +336,10 @@ struct LibraryPage: View {
                     ("", "移出项目分组"),
                 ] + projectsStore.projects.map { ($0.id, "移动到：\($0.name)") }, maxWidth: 240)
                 Spacer(minLength: 0)
+                ToolbarButton(title: "加入文献集", icon: Ic.plus, busy: moving,
+                              disabled: selectedIds.isEmpty || targetProjectId.isEmpty) {
+                    Task { await addToCollection(ids: Array(selectedIds), projectId: targetProjectId) }
+                }
                 ToolbarButton(title: "移动", icon: Ic.folderInput, kind: .primary, busy: moving, disabled: selectedIds.isEmpty) {
                     Task { await move(ids: Array(selectedIds), projectId: targetProjectId.isEmpty ? nil : targetProjectId) }
                 }
@@ -515,7 +527,10 @@ struct LibraryPage: View {
     private func createProject() async {
         let name = newProjectName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
-        do { _ = try await projectsStore.create(name: name) }
+        do {
+            _ = try await projectsStore.create(name: name, kind: LiteratureCollectionKind(rawValue: newCollectionKind) ?? .project,
+                parentId: newCollectionParentId.isEmpty ? nil : newCollectionParentId)
+        }
         catch { actionError = ApiFailure.wrap(error).localizedDescription; return }
         newProjectName = ""
         withAnimation(.easeInOut(duration: 0.15)) { showNewProject = false }
@@ -602,6 +617,17 @@ struct LibraryPage: View {
         } catch {
             actionError = ApiFailure.wrap(error).errorDescription ?? "移动论文失败，请重试。"
         }
+    }
+
+    private func addToCollection(ids: [String], projectId: String) async {
+        moving = true
+        actionError = ""
+        defer { moving = false }
+        do {
+            try await papersStore.addPapers(paperIds: ids, toProject: projectId)
+            await projectsStore.fetch()
+            clearSelection()
+        } catch { actionError = ApiFailure.wrap(error).localizedDescription }
     }
 
     private func batchDelete() async {

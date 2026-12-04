@@ -56,7 +56,7 @@ final class SchemaDowngradeTests: XCTestCase {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let current = try decoder.decode(LibraryIndex.self, from: try v2IndexJSON())
-        XCTAssertEqual(current.schemaVersion, 2)
+        XCTAssertEqual(current.schemaVersion, LibraryIndexMigrations.current)
         XCTAssertEqual(current.papers.first?.doi, "10.5555/x", "新字段必须真的落进库")
 
         // 1.0.x 的规则必须拒绝它——这是"降级不丢数据"的根据。
