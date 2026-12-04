@@ -38,6 +38,7 @@ struct PapericoApp: App {
                 Button("首页") { appModel.router.go(.home) }.keyboardShortcut("1")
                 Button("论文库") { appModel.router.go(.library) }.keyboardShortcut("2")
                 Button("方法索引") { appModel.router.go(.methods) }.keyboardShortcut("3")
+                Button("文献关系") { appModel.router.go(.relations) }.keyboardShortcut("4")
             }
         }
         #endif

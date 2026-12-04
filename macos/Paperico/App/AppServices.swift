@@ -7,9 +7,11 @@ import SwiftUI
 final class AppServices {
     let library: PaperLibrary
     let pipeline: PaperPipeline
+    let chemistry: ChemistryCoordinator
 
-    init(library: PaperLibrary, pipeline: PaperPipeline) {
+    init(library: PaperLibrary, pipeline: PaperPipeline, chemistry: ChemistryCoordinator) {
         self.library = library
         self.pipeline = pipeline
+        self.chemistry = chemistry
     }
 }

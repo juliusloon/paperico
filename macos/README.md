@@ -1,6 +1,6 @@
 # Paperico Mac App
 
-v1.3.0 是独立 SwiftUI 应用。PDF、解析结构、对话和笔记由原生代码持久化；解析与模型请求
+v1.4.0 开发版是独立 SwiftUI 应用。PDF、解析结构、对话和笔记由原生代码持久化；解析与模型请求
 直连用户配置的服务。运行 App 不需要 Python。App 最低支持 macOS 15（26+ 呈现液态玻璃，
 旧系统自动落到系统材质），构建需要 Xcode 26+。
 
@@ -81,7 +81,7 @@ papers、mineru_output、analyses 与 logs。普通服务设置和阅读偏好�
 ```
 
 Release bundle 位于 `macos/build/DerivedData-Release/Build/Products/Release/`，DMG 位于
-`macos/build/Paperico-1.3.0.dmg`。本地临时签名不等同于 Developer ID 签名和公证。
+`macos/build/Paperico-1.4.0.dmg`。本地临时签名不等同于 Developer ID 签名和公证。
 正式分发可设置 `PAPERICO_SIGN_IDENTITY`，并自行完成所需的公证流程。
 
 ## MCP 连接
@@ -123,3 +123,9 @@ References 后的 Methods、Appendix 和扩展图表仍会进入正文翻译。�
 默认输出预算为 65,536 tokens，全文请求还会按原文量
 估算需要的容量，并受服务端输出上限限制；连续空白或方法条目循环异常会中止并保留原始响应。
 无标准标题的文献使用保守规则，分类无法保证零误判。
+
+### 化学阅读工作台（1.4 开发版）
+
+在阅读器右侧选择“化学”，复用已配置的 AI 获取建议，预览并确认物理页码后提交 Chem。整页漏检时可“框选单个分子”。设置 → PDF 解析可保存独立 Chem Key；Key 保存在钥匙串。任务保存本地确认范围和远程 ID，可停止本地等待并续接。
+
+结构、实验与分子关联均保留来源和核对状态，可加入证据问答。按 Cmd+4 打开文献关系，可按集合浏览关系图、清单和实验库；上下游推断需要两端原文依据。模型建议只依据文字和图注，图像需在确认前核对。

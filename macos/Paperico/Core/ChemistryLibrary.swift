@@ -59,6 +59,22 @@ extension PaperLibrary {
         try saveChemistryRevision(revision, rawData: raw, paperId: paperId)
     }
 
+    func setMoleculeIdentity(paperId: String, occurrenceId: String, label: String, name: String) throws {
+        guard label.count <= 200, name.count <= 500,
+              var revision = try chemistryRevisions(paperId: paperId).first(where: { $0.molecules.contains { $0.id == occurrenceId } }),
+              let index = revision.molecules.firstIndex(where: { $0.id == occurrenceId }) else { throw PipelineError("分子标识无效。") }
+        let raw = try Data(contentsOf: paperDir(paperId).appendingPathComponent("chem/revisions/\(revision.id)/raw.json"))
+        revision.id = UUID().uuidString.lowercased()
+        revision.createdAt = Self.now()
+        revision.molecules[index].label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        revision.molecules[index].labelOrigin = .manual
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        revision.molecules[index].name = value.isEmpty ? nil : ChemicalField(value: value, rawValue: value, origin: .manual,
+            evidenceIds: [revision.molecules[index].evidenceId])
+        revision.molecules[index].reviewState = .unreviewed
+        try saveChemistryRevision(revision, rawData: raw, paperId: paperId)
+    }
+
     /// Immutable revision files are published by a single atomic current-pointer update.
     func saveChemistryRevision(_ revision: ChemistryRevision, rawData: Data, paperId: String) throws {
         guard paper(id: paperId) != nil else { throw PipelineError("论文不存在或已移入回收站。") }
@@ -93,6 +109,17 @@ extension PaperLibrary {
         var current: [String: String] = try LibraryFiles.readJSON(pointer, decoder: chemistryDecoder()) ?? [:]
         current[document.id] = revision.id
         try LibraryFiles.writeJSON(current, to: pointer, encoder: chemistryEncoder())
+        if var analysis = try experimentAnalysis(paperId: paperId, documentId: document.id) {
+            let available = Set(revision.molecules.map(\.id))
+            var changed = false
+            for index in analysis.experiments.indices {
+                if !Set(analysis.experiments[index].moleculeIds).isSubset(of: available) {
+                    analysis.experiments[index].reviewState = .stale
+                    changed = true
+                }
+            }
+            if changed { try saveExperimentAnalysis(analysis, paperId: paperId) }
+        }
     }
 
     private func validateChemistryId(_ id: String) throws {
@@ -101,14 +128,14 @@ extension PaperLibrary {
         }) else { throw PipelineError("化学记录版本 ID 无效。") }
     }
 
-    private func chemistryEncoder() -> JSONEncoder {
+    func chemistryEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.sortedKeys]
         return encoder
     }
 
-    private func chemistryDecoder() -> JSONDecoder {
+    func chemistryDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return decoder

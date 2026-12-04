@@ -8,6 +8,7 @@ final class PaperPipeline {
 
     private let library: PaperLibrary
     private let settings: SettingsStore
+    var onPaperReady: ((String) async -> Void)?
     private let session: URLSession
 
     /// 每篇论文在跑的任务;取消即 Task.cancel(),各阶段检查点自行退出。
@@ -423,6 +424,7 @@ final class PaperPipeline {
         }
         try Task.checkCancellation()
         try await library.setStatus(paperId: paperId, status: "ready")
+        if let onPaperReady { await onPaperReady(paperId) }
     }
 
     private func updateProgress(paperId: String, completed: Int, total: Int) {

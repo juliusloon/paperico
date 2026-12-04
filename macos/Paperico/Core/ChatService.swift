@@ -127,6 +127,10 @@ enum ChatService {
                         systemPrompt += "\n\n【本轮用户手动附带的上下文】\n\(attachedText)"
                     }
 
+                    let chemistry = try await library.chemistryContext(paperId: paperId)
+                    if !chemistry.isEmpty {
+                        systemPrompt += "\n【化学结构与实验整理】以下为带原始证据的提取/计算结果，保留核对状态。化学断言须引用对应原文，计算实验与合成反应按记录类型表述。\n" + chemistry
+                    }
                     registry.registerCurrent(blocks: blocks, paperId: paperId, context: systemPrompt)
                     var executor: ChatLibraryToolExecutor?
                     var libraryPaperCount = 0

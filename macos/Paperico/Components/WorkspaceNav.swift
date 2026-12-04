@@ -80,7 +80,7 @@ struct WorkspaceMenuOverlay: View {
                         let width = min(isCompactButton ? WorkspaceNavMetrics.railWidth : WorkspaceNavMetrics.expandedWidth,
                                         geometry.size.width - anchor.minX - 14)
                         let available = max(WorkspaceNavMetrics.barHeight, anchor.maxY - 44)
-                        let rows = request.currentPaperId == nil && router.lastPaperId == nil ? 4 : 5
+                        let rows = request.currentPaperId == nil && router.lastPaperId == nil ? 5 : 6
                         let height: CGFloat = switch request.section {
                         case .pages: min(available, WorkspaceNavMetrics.barHeight + 24 + CGFloat(rows) * 43)
                         case .directory: min(available, 520)
@@ -134,7 +134,8 @@ private struct WorkspaceNavSurface: View {
         var items = [
             NavPage(page: .home, label: "首页", icon: Ic.house),
             NavPage(page: .library, label: "论文库", icon: Ic.library),
-            NavPage(page: .methods, label: "方法索引", icon: Ic.layers)
+            NavPage(page: .methods, label: "方法索引", icon: Ic.layers),
+            NavPage(page: .relations, label: "文献关系", icon: "point.3.connected.trianglepath.dotted")
         ]
         if let id = request.currentPaperId ?? router.lastPaperId, !id.isEmpty {
             items.append(NavPage(page: .reader(paperId: id), label: "阅读器", icon: Ic.bookOpen))

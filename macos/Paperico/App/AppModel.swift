@@ -27,17 +27,25 @@ final class AppModel {
         let library = PaperLibrary()
         let settingsStore = SettingsStore()
         let pipeline = PaperPipeline(library: library, settings: settingsStore)
+        let chemistry = ChemistryCoordinator(library: library, settings: settingsStore)
         self.library = library
         self.settingsStore = settingsStore
         self.pipeline = pipeline
         self.router = Router()
         self.appStore = AppStore(settingsStore: settingsStore)
         self.projectsStore = ProjectsStore(library: library)
-        self.papersStore = PapersStore(library: library, pipeline: pipeline)
+        self.papersStore = PapersStore(library: library, pipeline: pipeline, chemistry: chemistry)
         self.readerStore = ReaderStore(library: library)
         self.chatStore = ChatStore(library: library, settings: settingsStore)
         self.mcpStore = MCPStore(library: library)
-        self.services = AppServices(library: library, pipeline: pipeline)
+        self.services = AppServices(library: library, pipeline: pipeline, chemistry: chemistry)
+
+        pipeline.onPaperReady = { [weak chemistry, weak library] paperId in
+            guard let chemistry, let library,
+                  let sources = try? await library.sourceDocuments(paperId: paperId),
+                  let source = sources.first(where: { $0.role == .main }) else { return }
+            _ = try? await chemistry.recommend(paperId: paperId, source: source)
+        }
 
         mcpStore.onCredentialsRead = { [weak settingsStore] in
             await settingsStore?.readSavedCredentials()
@@ -99,6 +107,7 @@ final class AppModel {
             try await library.load()
             ready = true
             await settingsStore.fetch()
+            await services.chemistry.restore()
             await mcpStore.restore()
         } catch {
             startupError = ApiFailure.wrap(error).localizedDescription

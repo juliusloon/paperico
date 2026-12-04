@@ -8,6 +8,7 @@ final class Router {
         case home
         case library
         case methods
+        case relations
         case settings
         case reader(paperId: String)
     }

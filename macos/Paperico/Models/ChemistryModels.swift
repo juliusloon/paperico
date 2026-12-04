@@ -106,6 +106,8 @@ struct MoleculeOccurrence: Codable, Hashable, Identifiable, Sendable {
     var entityId: String?
     var entityRevision: String?
     var computedStructure: ChemicalStructure? = nil
+    var labelOrigin: ChemicalFieldOrigin? = nil
+    var name: ChemicalField? = nil
     var reviewState: ChemicalReviewState = .unreviewed
 }
 

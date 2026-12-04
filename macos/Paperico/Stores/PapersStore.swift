@@ -13,15 +13,17 @@ struct PapersFilter: Hashable, Sendable {
 final class PapersStore {
     private let library: PaperLibrary
     private let pipeline: PaperPipeline
+    private let chemistry: ChemistryCoordinator
 
     var papers: [PaperListItem] = []
     var loading = false
     var error = ""
     var filter = PapersFilter()
 
-    init(library: PaperLibrary, pipeline: PaperPipeline) {
+    init(library: PaperLibrary, pipeline: PaperPipeline, chemistry: ChemistryCoordinator) {
         self.library = library
         self.pipeline = pipeline
+        self.chemistry = chemistry
     }
 
     func fetch(_ newFilter: PapersFilter? = nil) async {
@@ -76,6 +78,7 @@ final class PapersStore {
     }
 
     func deletePaper(id: String) async throws {
+        await chemistry.cancel(paperId: id)
         await pipeline.cancel(paperId: id)
         try await library.deletePaper(id: id)
         papers.removeAll { $0.id == id }

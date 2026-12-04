@@ -246,9 +246,7 @@ final class SettingsStore {
     var chemistryCredentialConfigured: Bool { !chemistryClientConfig().token.isEmpty }
 
     var chemistryCredentialRevision: String {
-        chemistryConfig.useMinerUToken
-            ? "mineru-\(defaults.integer(forKey: Self.mineruRevisionKey))-\(chemistryConfig.revision)"
-            : "chemistry-\(chemistryConfig.revision)"
+        chemistryClientConfig().accountIdentity
     }
 
     func chemistryClientConfig() -> ChemClient.Configuration {

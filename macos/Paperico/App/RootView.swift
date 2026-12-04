@@ -96,6 +96,7 @@ struct RootView: View {
         case .home: HomePage()
         case .library: LibraryPage()
         case .methods: MethodsPage()
+        case .relations: RelationsPage()
         case .settings: SettingsPage()
         case .reader(let paperId): ReaderPage(paperId: paperId)
         }

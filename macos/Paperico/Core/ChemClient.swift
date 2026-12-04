@@ -11,7 +11,7 @@ struct ChemAPIError: LocalizedError, Sendable {
 
 /// MinerU.Chem v1 is separate from the general v4 document parser.
 struct ChemClient: Sendable {
-    enum TaskType: String, Codable, Sendable {
+    enum TaskType: String, Codable, Hashable, Sendable {
         case pdf = "pdf_fullpipeline"
         case molecule = "mol_rec"
     }
@@ -19,6 +19,11 @@ struct ChemClient: Sendable {
     struct Configuration: Sendable {
         var baseURL = "https://mineru.net"
         var token: String
+
+        var accountIdentity: String {
+            guard !token.isEmpty else { return "unconfigured" }
+            return "account-" + SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
 
         func endpoint(_ path: String) throws -> URL {
             let root = try ServiceURL.endpoint(base: baseURL, path: "")

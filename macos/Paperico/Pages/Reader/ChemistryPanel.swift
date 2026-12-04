@@ -13,6 +13,15 @@ struct ChemistryPanel: View {
     @State private var importResult = false
     @State private var busy = false
     @State private var error = ""
+    @State private var recommendation: ChemistryRecommendation?
+    @State private var checkingRecommendation = false
+    @State private var showingConfirmation = false
+    @State private var showingCrop = false
+    @State private var experiments: [PaperExperiment] = []
+    @State private var editingIdentity = false
+    @State private var editingMoleculeId = ""
+    @State private var moleculeLabel = ""
+    @State private var moleculeName = ""
     @State private var preview: ChemicalSourcePreview?
 
     private var paperId: String { readerStore.paper?.paper.id ?? "" }
@@ -34,29 +43,58 @@ struct ChemistryPanel: View {
                     HStack(spacing: 8) { importActions }
                     VStack(alignment: .leading, spacing: 8) { importActions }
                 }
+                workflowActions
                 if busy { ProgressView("正在整理结构…").font(.system(size: 12)) }
                 if !error.isEmpty {
                     Text(error).font(.system(size: 12)).foregroundStyle(palette.danger)
                         .textSelection(.enabled)
                 }
                 if revisions.flatMap(\.molecules).isEmpty && !busy {
-                    Text("尚无化学识别结果。可以导入 MinerU.Chem 返回的 JSON，并与所选源文件关联。")
+                    Text("尚无化学识别结果。确认页码后解析，或框选单个分子重试。")
                         .font(.system(size: 12)).foregroundStyle(palette.gray500)
                 }
-                ForEach(revisions, id: \.id) { revision in
+                experimentCards
+                ForEach(revisions.filter { $0.documentId == selectedDocumentId }, id: \.id) { revision in
                     ForEach(revision.molecules) { molecule in
                         moleculeCard(molecule, revision: revision)
                     }
                 }
             }.padding(16)
         }
-        .task(id: paperId) { await reload() }
+        .task(id: "\(paperId)-\(services.chemistry.changeVersion)") { await reload() }
+        .onChange(of: selectedDocumentId) { _, _ in Task { await reload() } }
+        .sheet(isPresented: $showingConfirmation) {
+            if let source = documents.first(where: { $0.id == selectedDocumentId }), let recommendation {
+                ChemistryConfirmationSheet(source: source, recommendation: recommendation) { scope, payload, enrich in
+                    try await services.chemistry.submit(paperId: paperId, scope: scope, payload: payload, enrich: enrich)
+                }
+            }
+        }
+        .sheet(isPresented: $showingCrop) {
+            if let source = documents.first(where: { $0.id == selectedDocumentId }) {
+                ChemistryCropSheet(source: source) { scope, payload, enrich in
+                    try await services.chemistry.submit(paperId: paperId, scope: scope, payload: payload, enrich: enrich)
+                }
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: importResult ? [.json] : [.pdf]) { result in
             switch result {
             case .success(let url): Task { await importFile(url) }
             case .failure(let failure): error = failure.localizedDescription
             }
         }
+        .alert("校正分子标识", isPresented: $editingIdentity) {
+            TextField("原文代号，例如 1a", text: $moleculeLabel)
+            TextField("名称或数据库标识（可选）", text: $moleculeName)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                Task {
+                    do { try await services.library.setMoleculeIdentity(paperId: paperId, occurrenceId: editingMoleculeId,
+                        label: moleculeLabel, name: moleculeName); await reload() }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+        } message: { Text("保存更正与原文证据关联，并保留历史版本；核对状态重置为未核对。") }
         .sheet(item: $preview) { selection in
             ChemicalSourceSheet(selection: selection)
         }
@@ -90,11 +128,20 @@ struct ChemistryPanel: View {
                 } else if let reason = molecule.computedStructure?.reason {
                     Text(reason).font(.system(size: 12)).foregroundStyle(palette.gray500)
                 }
+                if let name = molecule.name { Text("名称/标识 · \(name.value)").font(.system(size: 12)) }
+                ToolbarButton(title: "校正代号与名称", icon: "pencil") {
+                    editingMoleculeId = molecule.id; moleculeLabel = molecule.label; moleculeName = molecule.name?.value ?? ""
+                    editingIdentity = true
+                }
                 Text(molecule.smilesExpanded.isEmpty ? "未获得展开结构" : molecule.smilesExpanded)
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { moleculeActions(molecule, revision: revision) }
                     VStack(alignment: .leading, spacing: 8) { moleculeActions(molecule, revision: revision) }
+                }
+                ToolbarButton(title: "加入提问", icon: "text.bubble") {
+                    readerStore.addAttachedContext(AttachedContext(type: "text_selection", snippet:
+                        "识别结构（\(molecule.reviewState.label)）：\(molecule.label)；SMILES=\(molecule.smilesExpanded)；本地计算分子式=\(molecule.computedStructure?.formula ?? "未知")。请结合原图核对。"))
                 }
                 Menu("核对状态") {
                     ForEach([ChemicalReviewState.unreviewed, .accepted, .rejected], id: \.self) { state in
@@ -146,6 +193,10 @@ struct ChemistryPanel: View {
             documents = sources
             revisions = values
             if !sources.contains(where: { $0.id == selectedDocumentId }) { selectedDocumentId = sources.first?.id ?? "" }
+            if !selectedDocumentId.isEmpty {
+                recommendation = try await services.library.chemistryRecommendation(paperId: id, documentId: selectedDocumentId)
+                experiments = try await services.library.experimentAnalysis(paperId: id, documentId: selectedDocumentId)?.experiments ?? []
+            }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -173,49 +224,158 @@ struct ChemistryPanel: View {
     }
 
     private func importMolecules(_ data: Data, source: SourceDocument, paperId: String) async throws {
-        let result = try ChemClient.parseResult(data)
-        let engine = ChemicalStructureService()
-        let revisionId = UUID().uuidString.lowercased()
-        let jobId = "import-\(revisionId)"
-        var molecules: [MoleculeOccurrence] = []
-        var evidence: [SourceEvidence] = []
-        for raw in result.molecules {
-            try Task.checkCancellation()
-            let evidenceId = UUID().uuidString.lowercased()
-            let occurrenceId = UUID().uuidString.lowercased()
-            let region = try? raw.pageIdx.map { try EvidenceRegion(pageIndex: $0, bounds: raw.bboxNormalized) }
-            evidence.append(SourceEvidence(id: evidenceId, paperId: paperId,
-                documentId: source.id, documentRevision: source.revision, region: region,
-                quote: "", quoteHash: ""))
-            let input = raw.smilesExpanded.flatMap { $0.isEmpty ? nil : $0 } ?? raw.molBlock ?? ""
-            let computed: ChemicalStructure
-            if input.isEmpty {
-                computed = ChemicalStructure(computable: false, reason: raw.error ?? "未获得可计算结构。", version: "2026.09.3")
-            } else { computed = try await engine.analyze(input) }
-            let entity = try await services.library.registerChemicalStructure(computed)
-            molecules.append(MoleculeOccurrence(id: occurrenceId, documentId: source.id,
-                documentRevision: source.revision, providerJobId: jobId, providerMoleculeId: raw.molId,
-                label: raw.molIdt ?? "", smilesExpanded: raw.smilesExpanded ?? "",
-                smilesUnexpanded: raw.smilesUnexpanded ?? "", molBlock: raw.molBlock ?? "",
-                svg: raw.svg, evidenceId: evidenceId, entityId: entity?.id,
-                entityRevision: entity?.revision, computedStructure: computed,
-                reviewState: raw.pageIdx != nil && region == nil ? .conflict : .unreviewed))
-        }
-        let revision = ChemistryRevision(id: revisionId, documentId: source.id,
-            documentRevision: source.revision, providerJobId: jobId, molecules: molecules,
-            reactions: [], experiments: [], evidence: evidence, createdAt: PaperLibrary.now())
-        try await services.library.saveChemistryRevision(revision, rawData: data, paperId: paperId)
+        try await ChemistryResultImporter.save(data, source: source, paperId: paperId,
+            jobId: "import-" + UUID().uuidString.lowercased(), library: services.library)
     }
+
+    private var workflowActions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let recommendation {
+                Label(recommendation.decision == .recommend ? "建议识别分子结构" : recommendation.decision == .uncertain ? "结构识别需检查" : "暂不建议化学识别",
+                      systemImage: "sparkles").font(.system(size: 13, weight: .medium))
+                ForEach(recommendation.reasons, id: \.self) { Text($0).font(.system(size: 12)).foregroundStyle(palette.gray600) }
+                Text("基于文字与图注的建议，图像内容请核对预览。图注与图像可能分处相邻页。")
+                    .font(.system(size: 11)).foregroundStyle(palette.gray500)
+                Button("重新判断") { Task { await checkRecommendation(force: true, showScope: false) } }
+                    .font(.system(size: 12)).disabled(checkingRecommendation)
+            }
+            ToolbarButton(title: recommendation == nil ? "检查化学解析建议" : "选择范围并确认", icon: "sparkles",
+                          busy: checkingRecommendation, disabled: selectedDocumentId.isEmpty) {
+                Task { await checkRecommendation() }
+            }
+            ToolbarButton(title: "框选单个分子", icon: "crop", disabled: selectedDocumentId.isEmpty) { showingCrop = true }
+            ToolbarButton(title: "整理实验与反应", icon: "list.bullet.rectangle",
+                busy: services.chemistry.experimentProgress.contains(paperId), disabled: selectedDocumentId.isEmpty) {
+                guard let source = documents.first(where: { $0.id == selectedDocumentId }) else { return }
+                Task {
+                    do { try await services.chemistry.analyzeExperiments(paperId: paperId, document: source); await reload() }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+            ForEach(services.chemistry.jobs.values.filter { $0.paperId == paperId }.sorted { $0.createdAt > $1.createdAt }) { job in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(job.state.label).font(.system(size: 12, weight: .medium))
+                    if let taskId = job.taskId {
+                        Text(taskId).font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.gray500).textSelection(.enabled)
+                    }
+                    Text(job.consent.scope.taskType == .molecule ? "已确认 1 张分子图片" : "已确认 \(job.consent.scope.originalPages.count) 页")
+                        .font(.system(size: 11)).foregroundStyle(palette.gray500)
+                    if let error = job.error { Text(error).font(.system(size: 11)).foregroundStyle(palette.danger) }
+                    if job.state == .stopped || (job.state == .failed && job.canResume) {
+                        Button("继续已有任务") { services.chemistry.resume(job) }.font(.system(size: 12))
+                    } else if !job.state.terminal {
+                        Button("停止本地等待") { services.chemistry.stop(job.id) }.font(.system(size: 12))
+                    }
+                }.padding(10).liquidInset(cornerRadius: 12)
+            }
+        }
+    }
+
+    private var experimentCards: some View {
+        ForEach(experiments) { record in
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(record.description).font(.system(size: 12)).textSelection(.enabled)
+                    ForEach(record.conditions.sorted { $0.key < $1.key }, id: \.key) { key, value in
+                        Text("\(key) · \(value)").font(.system(size: 12)).foregroundStyle(palette.gray600)
+                    }
+                    ForEach(record.outcomes.sorted { $0.key < $1.key }, id: \.key) { key, value in
+                        Text("\(key) · \(value)").font(.system(size: 12)).textSelection(.enabled)
+                    }
+                    FlowChips {
+                        ForEach(record.blockIds, id: \.self) { id in
+                            Button("证据 \(id.split(separator: "-").last ?? "")") { openExperimentEvidence(id) }
+                                .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(palette.accent)
+                        }
+                    }
+                    ForEach(record.moleculeIds, id: \.self) { moleculeId in
+                        if let revision = revisions.first(where: { $0.molecules.contains { $0.id == moleculeId } }),
+                           let molecule = revision.molecules.first(where: { $0.id == moleculeId }) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("关联分子（待结合证据核对） · \(molecule.label.isEmpty ? String(molecule.smilesExpanded.prefix(35)) : molecule.label)")
+                                    .font(.system(size: 12, weight: .medium))
+                                moleculeActions(molecule, revision: revision)
+                            }
+                        }
+                    }
+                    Menu("调整分子关联") {
+                        ForEach(revisions.filter { $0.documentId == selectedDocumentId }.flatMap(\.molecules)) { molecule in
+                            Button((record.moleculeIds.contains(molecule.id) ? "✓ " : "") + (molecule.label.isEmpty ? String(molecule.smilesExpanded.prefix(32)) : molecule.label)) {
+                                var ids = Set(record.moleculeIds)
+                                if ids.contains(molecule.id) { ids.remove(molecule.id) } else { ids.insert(molecule.id) }
+                                Task {
+                                    do { try await services.library.setExperimentMolecules(paperId: paperId, documentId: selectedDocumentId,
+                                        experimentId: record.id, moleculeIds: Array(ids)); await reload() }
+                                    catch { self.error = error.localizedDescription }
+                                }
+                            }
+                        }
+                    }.font(.system(size: 12))
+                    Button("加入提问") {
+                        readerStore.addAttachedContext(AttachedContext(type: "text_selection",
+                            refBlockId: readerStore.paper?.blocks.contains(where: { $0.id == record.blockIds.first }) == true ? record.blockIds.first : nil,
+                            snippet: "实验整理（\(record.reviewState.label)）：\(record.title)\n\(record.description)\n条件：\(record.conditions)\n结果：\(record.outcomes)"))
+                    }.font(.system(size: 12))
+                    Menu("核对状态") {
+                        ForEach([ChemicalReviewState.unreviewed, .accepted, .rejected], id: \.self) { state in
+                            Button(state.label) {
+                                Task {
+                                    do { try await services.library.setExperimentReview(paperId: paperId, documentId: selectedDocumentId,
+                                        experimentId: record.id, state: state); await reload() }
+                                    catch { self.error = error.localizedDescription }
+                                }
+                            }
+                        }
+                    }.font(.system(size: 12))
+                    if let reaction = record.reaction { Text(reaction).font(.system(size: 12, design: .monospaced)) }
+                }.padding(.top, 8)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(record.title).font(.system(size: 13, weight: .medium))
+                    Text((record.kind == .computational ? "计算实验 · " : "化学实验 · ") + record.reviewState.label)
+                        .font(.system(size: 11)).foregroundStyle(palette.gray500)
+                }
+            }.padding(12).liquidInset(cornerRadius: 14)
+        }
+    }
+
+    private func openExperimentEvidence(_ id: String) {
+        if readerStore.paper?.blocks.contains(where: { $0.id == id }) == true {
+            readerStore.scrollToBlock(id, centered: true)
+        } else if let source = documents.first(where: { $0.id == selectedDocumentId }),
+                  let page = Int(id.split(separator: "-").last ?? ""),
+                  let region = try? EvidenceRegion(pageIndex: page),
+                  let url = services.library.layout.fileURL(forRelativePath: source.relativePath) {
+            preview = ChemicalSourcePreview(url: url, name: source.originalFileName, region: region)
+        }
+    }
+
+    private func checkRecommendation(force: Bool = false, showScope: Bool = true) async {
+        guard let source = documents.first(where: { $0.id == selectedDocumentId }) else { return }
+        checkingRecommendation = true
+        error = ""
+        defer { checkingRecommendation = false }
+        do {
+            recommendation = try await services.chemistry.recommend(paperId: paperId, source: source, force: force)
+        } catch {
+            self.error = error.localizedDescription
+            recommendation = ChemistryRecommendation(documentId: source.id, documentRevision: source.revision,
+                decision: .uncertain, reasons: ["模型建议暂不可用，可以检查原文后选择范围。"], blockIds: [],
+                suggestedPages: [], model: "", createdAt: PaperLibrary.now())
+        }
+        showingConfirmation = showScope
+    }
+
 }
 
-private struct ChemicalSourcePreview: Identifiable {
+struct ChemicalSourcePreview: Identifiable {
     let id = UUID()
     let url: URL
     let name: String
     let region: EvidenceRegion
 }
 
-private struct ChemicalSourceSheet: View {
+struct ChemicalSourceSheet: View {
     @Environment(\.dismiss) private var dismiss
     let selection: ChemicalSourcePreview
 
@@ -255,5 +415,9 @@ private struct ChemicalSourcePDF: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: PDFView, context: Context) {}
+    func updateNSView(_ nsView: PDFView, context: Context) {
+        DispatchQueue.main.async {
+            if let page = nsView.document?.page(at: region.pageIndex), nsView.currentPage !== page { nsView.go(to: page) }
+        }
+    }
 }

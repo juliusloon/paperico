@@ -147,5 +147,12 @@ final class ChemistryLibraryTests: XCTestCase {
         } catch {}
         let after = try await library.chemistryRevisions(paperId: paper.id)
         XCTAssertEqual(after.first?.id, current.first?.id)
+        try await library.setMoleculeIdentity(paperId: paper.id, occurrenceId: molecule.id, label: "A1", name: "CHEMBL-test")
+        let renamed = try await library.chemistryRevisions(paperId: paper.id)
+        XCTAssertEqual(renamed.first?.molecules.first?.label, "A1")
+        XCTAssertEqual(renamed.first?.molecules.first?.name?.value, "CHEMBL-test")
+        XCTAssertEqual(renamed.first?.molecules.first?.name?.origin, .manual)
+        XCTAssertEqual(renamed.first?.molecules.first?.reviewState, .unreviewed)
+        XCTAssertNotEqual(renamed.first?.id, after.first?.id)
     }
 }
