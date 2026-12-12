@@ -5,6 +5,9 @@ import WebKit
 /// KaTeX layout. Native stores still own papers, navigation, chat and persistence.
 struct PaperDocumentView: View {
     let detail: PaperDetail
+    let evidence: [ReaderEvidence]
+    let selectedEvidence: Int
+    let onEvidence: (ReaderEvidence) -> Void
     let annotations: [String: ReaderNodeAnnotation]
     let onAnnotation: (String, String, String, String) -> Void
     let onAnnotationFocus: (Bool) -> Void
@@ -186,6 +189,8 @@ private struct PaperWebSurface: NSViewRepresentable {
         private var ready = false
         private var documentReady = false
         private var loadedDetail: PaperDetail?
+        private var lastEvidence: [ReaderEvidence] = []
+        private var lastSelected: Int?
         private var lastStyle: NSDictionary?
         private var lastAnnotations: NSDictionary?
         private var lastTarget: String?
@@ -213,6 +218,9 @@ private struct PaperWebSurface: NSViewRepresentable {
                 encoder.keyEncodingStrategy = .convertToSnakeCase
                 guard let data = try? encoder.encode(parent.document.detail),
                       var payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                lastEvidence = parent.document.evidence
+                payload["evidence"] = evidencePayload()
+                lastSelected = nil
                 payload["annotations"] = annotationPayload()
                 payload["progress"] = parent.document.progress
                 payload["excluded_block_ids"] = zip(parent.document.detail.blocks, PaperContentScope.regions(parent.document.detail.blocks))
@@ -227,6 +235,15 @@ private struct PaperWebSurface: NSViewRepresentable {
                     self?.applyPendingJump()
                 }
             }
+            if lastEvidence != parent.document.evidence {
+                lastEvidence = parent.document.evidence
+                lastSelected = nil
+                webView.callAsyncJavaScript("window.papericoEvidence(records)", arguments: ["records": evidencePayload()], in: nil, in: .page)
+            }
+            if lastSelected != parent.document.selectedEvidence {
+                lastSelected = parent.document.selectedEvidence
+                webView.callAsyncJavaScript("window.papericoSelectEvidence(index)", arguments: ["index": parent.document.selectedEvidence], in: nil, in: .page)
+            }
             let annotations = annotationPayload()
             if lastAnnotations != annotations as NSDictionary {
                 lastAnnotations = annotations as NSDictionary
@@ -239,6 +256,12 @@ private struct PaperWebSurface: NSViewRepresentable {
                 applyStyle()
             }
             applyPendingJump()
+        }
+
+        private func evidencePayload() -> [[String: Any]] {
+            guard let data = try? JSONEncoder().encode(lastEvidence),
+                  let records = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+            return records
         }
 
         private func annotationPayload() -> [String: Any] {
@@ -274,6 +297,12 @@ private struct PaperWebSurface: NSViewRepresentable {
             let blockId = data["blockId"] as? String
             let block = parent.document.detail.blocks.first { $0.id == blockId }
             switch type {
+            case "evidence":
+                guard let blockId, block != nil, let match = parent.document.evidence.first(where: {
+                    $0.item == data["item"] as? String && $0.document == data["document"] as? String &&
+                    $0.kind.rawValue == data["kind"] as? String && $0.blocks.contains(blockId)
+                }) else { return }
+                parent.document.onEvidence(match)
             case "annotationActions":
                 guard data["active"] as? Bool == true else { parent.selectionState.annotationActions = nil; return }
                 guard let blockId, block != nil, parent.selectionState.annotationEditor == nil,

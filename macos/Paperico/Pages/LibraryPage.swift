@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import UniformTypeIdentifiers
 
 /// Shared collection scope for recent reading, papers and evidence exploration.
@@ -95,12 +96,10 @@ struct LibraryPage: View {
         WorkspaceSplitLayout(compact: isCompact, collapsed: projectSidebarCollapsed, temporarilyExpanded: $temporarilyExpanded) {
             sidebar
         } content: {
-            if exploring { RelationsPage().trafficLightTopPadding(4) }
-            else { mainColumn }
+            mainColumn
         }
         .task { await projectsStore.fetch(); await papersStore.fetch(); await pollLoop() }
         .task(id: IndexRequest(ids: papersStore.papers.map { $0.id + $0.status }, version: services.chemistry.changeVersion)) {
-            guard !exploring else { return }
             indexing = true
             var entries: [String: ReadingIndex] = [:]
             for paper in papersStore.papers {
@@ -110,6 +109,7 @@ struct LibraryPage: View {
             }
             if !Task.isCancelled { index = entries; indexing = false }
         }
+        .onChange(of: router.page) { _, _ in clearSelection(); temporarilyExpanded = false }
         .onChange(of: router.librarySearch) { _, _ in clearSelection() }
         .onChange(of: router.libraryStatus) { _, _ in clearSelection() }
         .sheet(item: $editingMetadata) { paper in
@@ -163,30 +163,16 @@ struct LibraryPage: View {
             .sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
     }
 
+    private func selectDomain(_ tag: String) {
+        clearSelection()
+        router.libraryDomain = router.libraryDomain == tag ? "" : tag
+        router.comparing = false
+        temporarilyExpanded = false
+    }
+
     private var domainList: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("领域分布").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(domains, id: \.0) { tag, count in
-                Button {
-                    clearSelection()
-                    router.libraryDomain = router.libraryDomain == tag ? "" : tag
-                    temporarilyExpanded = false
-                } label: {
-                    VStack(spacing: 5) {
-                        HStack {
-                            Text(tag).lineLimit(1)
-                            Spacer()
-                            Text("\(count)").foregroundStyle(.secondary).monospacedDigit()
-                        }
-                        GeometryReader { g in
-                            Capsule().fill(palette.accent.opacity(0.12))
-                            Capsule().fill(palette.accent.opacity(router.libraryDomain == tag ? 1 : 0.58))
-                                .frame(width: g.size.width * CGFloat(count) / CGFloat(max(1, papersStore.papers.count)))
-                        }.frame(height: 3)
-                    }.font(.system(size: 12)).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("筛选 \(tag) · \(count) 篇")
-            }
-        }.padding(12)
+        DomainDistribution(domains: domains, selection: router.libraryDomain, select: selectDomain)
+            .padding(.horizontal, 10).padding(.bottom, 12)
     }
 
     private var sidebar: some View {
@@ -240,7 +226,7 @@ struct LibraryPage: View {
                             projectRow(project).padding(.leading, project.parentId == nil ? 0 : 14)
                                 .help(project.kind.label + " · " + project.name)
                         }
-                        if !exploring && !domains.isEmpty { Divider().padding(9); domainList }
+                        if !domains.isEmpty { Divider().padding(9); domainList }
                     }
                     .padding(8)
                 }
@@ -292,16 +278,16 @@ struct LibraryPage: View {
     // MARK: main column
 
     private var mainColumn: some View {
-        @Bindable var state = router
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Text(home ? "最近阅读" : projectName).font(.system(size: 23, weight: .bold)).lineLimit(1)
                 if home && papersStore.filter.projectId != nil { Text(projectName).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer()
+                if !home && !compactContent { libraryModes }
                 Button("导入 PDF", systemImage: "plus") { openUpload() }.keyboardShortcut("o").buttonStyle(.borderedProminent)
                 Menu {
                     Button("从 Zotero 导入") { showZoteroImport = true }
-                    Button("批量选择") { selectionMode = true }
+                    if !exploring { Button("批量选择") { selectionMode = true } }
                     Divider()
                     Button("处理任务") { router.libraryManagement = .tasks }
                     Button("回收站") { router.libraryManagement = .trash }
@@ -309,27 +295,45 @@ struct LibraryPage: View {
                 } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("导入与管理")
             }
-            HStack {
-                ResearchSearch(text: $state.librarySearch, prompt: compactContent ? "搜索文献、分子或实验" : "搜索标题、作者、DOI、方法、分子或实验")
-                libraryPickers
-                if indexing { ProgressView().controlSize(.small) }
+            if !home && compactContent { libraryModes.frame(maxWidth: .infinity, alignment: .leading) }
+            if exploring {
+                RelationsPage(domains: domains.map(\.0))
+            } else {
+                paperList
             }
-            if selectionMode || !selectedIds.isEmpty {
-                ScrollView(.horizontal) { selectionBar.fixedSize(horizontal: true, vertical: false) }
-            }
-            HStack {
-                Text("\(visiblePapers.count) 篇").monospacedDigit()
-                if router.libraryStatus != "all" { Button("清除状态筛选") { router.libraryStatus = "all" }.buttonStyle(.link) }
-                if !router.libraryDomain.isEmpty {
-                    Button(router.libraryDomain, systemImage: "xmark.circle.fill") { router.libraryDomain = ""; clearSelection() }
-                        .buttonStyle(.link)
-                }
-                Spacer()
-                if !selectionMode { Button("多选") { selectionMode = true }.buttonStyle(.link) }
-            }.foregroundStyle(.secondary).font(.subheadline)
-            contentArea
-                .scrollPosition(id: home ? $state.recentPosition : $state.libraryPosition, anchor: .top)
         }.padding(.horizontal, compactContent ? 8 : 18).trafficLightTopPadding(4)
+    }
+
+    private var libraryModes: some View {
+        Picker("论文库视图", selection: Binding(get: { router.page }, set: { router.go($0) })) {
+            Text("论文").tag(Router.Page.library)
+            Text("文献关系").tag(Router.Page.relations)
+            Text("实验库").tag(Router.Page.experiments)
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 238)
+    }
+
+    @ViewBuilder private var paperList: some View {
+        @Bindable var state = router
+        HStack {
+            ResearchSearch(text: $state.librarySearch, prompt: compactContent ? "搜索文献、分子或实验" : "搜索标题、作者、DOI、方法、分子或实验")
+            libraryPickers
+            if indexing { ProgressView().controlSize(.small) }
+        }
+        if selectionMode || !selectedIds.isEmpty {
+            ScrollView(.horizontal) { selectionBar.fixedSize(horizontal: true, vertical: false) }
+        }
+        HStack {
+            Text("\(visiblePapers.count) 篇").monospacedDigit()
+            if router.libraryStatus != "all" { Button("清除状态筛选") { router.libraryStatus = "all" }.buttonStyle(.link) }
+            if !router.libraryDomain.isEmpty {
+                Button(router.libraryDomain, systemImage: "xmark.circle.fill") { router.libraryDomain = ""; clearSelection() }
+                    .buttonStyle(.link)
+            }
+            Spacer()
+            if !selectionMode { Button("多选") { selectionMode = true }.buttonStyle(.link) }
+        }.foregroundStyle(.secondary).font(.subheadline)
+        contentArea
+            .scrollPosition(id: home ? $state.recentPosition : $state.libraryPosition, anchor: .top)
     }
 
     private var libraryPickers: some View {
@@ -868,5 +872,100 @@ private struct PaperRow: View {
                 }.font(.system(size: 11.5)).lineLimit(1).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.contentShape(Rectangle()).onHover { hovered = $0 }.help(paper.displayTitle)
+    }
+}
+
+enum DomainColors {
+    static let colors: [Color] = [.blue, .teal, .orange, .purple, .pink, .indigo]
+    static func color(_ index: Int) -> Color {
+        colors.indices.contains(index) ? colors[index] : .gray
+    }
+}
+
+private struct DomainDistribution: View {
+    let domains: [(String, Int)]
+    let selection: String
+    let select: (String) -> Void
+    @State private var expanded = false
+    @State private var angle: Int?
+
+    private struct Slice: Identifiable {
+        let id: Int
+        let label: String
+        let count: Int
+        let other: Bool
+    }
+
+    private var slices: [Slice] {
+        let n = DomainColors.colors.count
+        var result = domains.prefix(n).enumerated().map { Slice(id: $0.offset, label: $0.element.0, count: $0.element.1, other: false) }
+        if domains.count > n {
+            result.append(Slice(id: n, label: "其余领域", count: domains.dropFirst(n).reduce(0) { $0 + $1.1 }, other: true))
+        }
+        return result
+    }
+
+    var body: some View {
+        let selected = domains.firstIndex { $0.0 == selection }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("领域分布").font(.subheadline.bold())
+                Spacer()
+                if !selection.isEmpty { Button("清除") { select(selection) }.buttonStyle(.link).font(.caption) }
+            }
+            Chart(slices) { slice in
+                SectorMark(angle: .value("标注次数", slice.count), innerRadius: .ratio(0.64),
+                           outerRadius: .ratio(selected.map { min($0, DomainColors.colors.count) == slice.id } == true ? 1 : 0.93),
+                           angularInset: 1.1)
+                    .cornerRadius(3)
+                    .foregroundStyle(DomainColors.color(slice.id))
+                    .accessibilityLabel(slice.label)
+                    .accessibilityValue("\(slice.count) 次")
+            }
+            .chartAngleSelection(value: $angle)
+            .frame(height: 138)
+            .overlay {
+                VStack(spacing: 1) {
+                    Text("\(domains.count)").font(.title2.bold().monospacedDigit())
+                    Text("个领域").font(.caption).foregroundStyle(.secondary)
+                }.allowsHitTesting(false)
+            }
+            .onChange(of: angle) { _, value in
+                guard var value else { return }
+                defer { angle = nil }
+                for slice in slices {
+                    if value < slice.count {
+                        if slice.other { expanded = true }
+                        else { select(slice.label) }
+                        break
+                    }
+                    value -= slice.count
+                }
+            }
+            Text("按标签次数占比，一篇可属多个领域").font(.system(size: 10)).foregroundStyle(.secondary)
+            ForEach(Array(domains.enumerated()), id: \.element.0) { index, pair in
+                if expanded || index < DomainColors.colors.count || index == selected {
+                    Button { select(pair.0) } label: {
+                        HStack {
+                            Circle().fill(DomainColors.color(index)).frame(width: 8, height: 8)
+                            Text(pair.0).lineLimit(1)
+                            Spacer()
+                            Text("\(pair.1)").monospacedDigit().foregroundStyle(.secondary)
+                        }.font(.callout).padding(.horizontal, 5).frame(height: 23)
+                            .background(index == selected ? Color.accentColor.opacity(0.13) : .clear, in: Capsule())
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("筛选 \(pair.0) · \(pair.1) 篇")
+                }
+            }
+            if domains.count > DomainColors.colors.count {
+                Button { expanded.toggle() } label: {
+                    HStack {
+                        if !expanded { Circle().fill(.gray).frame(width: 8, height: 8) }
+                        Text(expanded ? "收起领域" : "其余 \(domains.count - DomainColors.colors.count) 个领域")
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    }.padding(.horizontal, 5)
+                }.buttonStyle(.link).font(.caption)
+            }
+        }
     }
 }

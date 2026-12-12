@@ -1,3 +1,4 @@
+import {mountEvidence} from './evidence.mjs';
 import {renderMarkdown} from './markdown.mjs';
 import {attachAnnotationEditor} from './annotations.mjs';
 import {duplicateTitleIds} from './document-title.mjs';
@@ -130,11 +131,24 @@ window.papericoLoad = payload => {
     rowMap.set(block.id,row); article.append(row);
   }
   const footer = element('div','document-row footer-row'); footer.append(element('span',''),element('footer','content','论文结束')); article.append(footer);
+  window.papericoEvidence(payload.evidence ?? []);
   applyStyle(style);
   document.fonts.ready.then(() => requestAnimationFrame(() => {
     window.scrollTo(0, Math.max(0, document.documentElement.scrollHeight - innerHeight) * initialProgress / 100);
     scheduleProgress(); send({type:'loaded',nodes:blocks.length,math:document.querySelectorAll('.katex').length,superscripts:document.querySelectorAll('sup').length});
   }));
+};
+window.papericoEvidence = records => {
+  const anchor = [...rowMap.values()].find(row => row.getBoundingClientRect().bottom > 70);
+  const before = anchor?.getBoundingClientRect().top;
+  document.querySelectorAll('.evidence-links').forEach(group => group.remove());
+  document.documentElement.classList.toggle('has-evidence', mountEvidence(rowMap, records, send) > 0);
+  if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+};
+window.papericoSelectEvidence = index => {
+  for (const button of document.querySelectorAll('.evidence-link')) {
+    button.setAttribute('aria-pressed', String(button.dataset.index === String(index)));
+  }
 };
 function applyStyle(next) {
   style = next; const root = document.documentElement;

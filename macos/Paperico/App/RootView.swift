@@ -24,7 +24,7 @@ struct RootView: View {
                         // A route owns its layout; only its opacity participates
                         // in navigation, rather than interpolating page geometry.
                         .transition(.opacity)
-                        .id(router.page)
+                        .id(router.workspace)
                         .disabled(router.libraryManagement != nil)
                         .accessibilityHidden(router.libraryManagement != nil)
                 }

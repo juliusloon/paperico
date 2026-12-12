@@ -166,3 +166,47 @@ final class ChemistryWorkflowTests: XCTestCase {
         XCTAssertTrue(filtered.isEmpty)
     }
 }
+
+extension ChemistryWorkflowTests {
+    func testReaderLinksUseDistinctMentionsAndOverlappingFiguresOnly() throws {
+        let doc = source()
+        var first = block("mention")
+        first.textOriginal = "A1 and P1"
+        var other = block("not-a-match")
+        other.textOriginal = "A12, XA1, CHEMBL12345."
+        other.bbox = [0, 0, 190, 190]
+        var figure = block("structure")
+        figure.bbox = [300, 200, 740, 670]
+        let origin = SourceEvidence(id: "origin", paperId: doc.paperId, documentId: doc.id, documentRevision: doc.revision,
+            region: try EvidenceRegion(pageIndex: 0, bounds: [0.32, 0.24, 0.5, 0.4]), quote: "", quoteHash: "")
+        let molecule = MoleculeOccurrence(id: "m", documentId: doc.id, documentRevision: doc.revision, providerJobId: "job",
+            providerMoleculeId: nil, label: "A1", smilesExpanded: "", smilesUnexpanded: "", molBlock: "", svg: nil,
+            evidenceId: origin.id, entityId: nil, entityRevision: nil)
+        var revision = ChemistryRevision(id: "rev", documentId: doc.id, documentRevision: doc.revision, providerJobId: "job",
+            molecules: [molecule], reactions: [], experiments: [], evidence: [origin], createdAt: "now")
+        func records() -> [ReaderEvidence] {
+            ReaderEvidence.project(blocks: [first, other, figure], source: doc, revision: revision, analysis: nil)
+        }
+        XCTAssertEqual(records().first?.blocks, ["mention", "structure"])
+        revision.evidence[0].region = try EvidenceRegion(pageIndex: 0)
+        XCTAssertEqual(records().first?.blocks, ["mention"])
+        revision.molecules[0].reviewState = .rejected
+        XCTAssertTrue(records().isEmpty)
+    }
+
+    func testReaderExperimentsPreserveOrderAndDontAttachSupplementToBody() {
+        var doc = source()
+        let record = PaperExperiment(id: "one", title: "Example", kind: .computational, description: "",
+            conditions: [:], outcomes: [:], blockIds: ["b", "a", "a", "unknown"], moleculeIds: [], reviewState: .unreviewed)
+        var analysis = PaperExperimentAnalysis(documentId: doc.id, documentRevision: doc.revision, model: "",
+            experiments: [record], createdAt: "")
+        func records() -> [ReaderEvidence] {
+            ReaderEvidence.project(blocks: [block("a"), block("b")], source: doc, revision: nil, analysis: analysis)
+        }
+        XCTAssertEqual(records().first?.blocks, ["a", "b"])
+        doc.role = .supplement
+        XCTAssertEqual(records().first?.blocks, [])
+        analysis.documentRevision = "stale"
+        XCTAssertTrue(records().isEmpty)
+    }
+}

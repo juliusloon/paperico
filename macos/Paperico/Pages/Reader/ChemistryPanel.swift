@@ -8,6 +8,10 @@ struct ChemistryPanel: View {
     @Environment(AppServices.self) private var services
     @Environment(Router.self) private var router
     @Binding var tab: Router.Inspector
+    let requested: Router.Destination
+    let startWorkflow: Bool
+    let focused: (String, String?, ReaderEvidence.Kind) -> Void
+    let refresh: () -> Void
     let revealEvidence: () -> Void
     let showSource: (ChemicalSourcePreview) -> Void
     @State private var focusedExperiment: String?
@@ -58,6 +62,9 @@ struct ChemistryPanel: View {
                         }
                     }
                     Divider()
+                    Button("浏览分子结构") { showWorkflow = false; tab = .molecules }
+                    Button("浏览实验记录") { showWorkflow = false; focusedExperiment = nil; tab = .experiments }
+                    Divider()
                     Button("添加补充材料…") { importResult = false; importing = true }.disabled(busy)
                     Button("导入识别结果…") { importResult = true; importing = true }.disabled(busy || source == nil)
                 } label: {
@@ -92,9 +99,14 @@ struct ChemistryPanel: View {
                 }.padding(.horizontal, 16).padding(.vertical, 6).padding(.bottom, 12)
             }.id(showWorkflow ? "workflow" : "\(tab.rawValue)-\(focusedExperiment ?? "")-\(focusedMolecule ?? "")-\(selectedDocumentId)")
         }
+        .onAppear { showWorkflow = startWorkflow }
+        .onChange(of: query) { _, _ in reportFocus() }
+        .onChange(of: showWorkflow) { _, _ in reportFocus() }
+        .onChange(of: focusedExperiment) { _, _ in reportFocus() }
+        .onChange(of: focusedMolecule) { _, _ in reportFocus() }
         .task(id: "\(paperId)-\(selectedDocumentId)-\(services.chemistry.changeVersion)") { await reload() }
         .onChange(of: tab) { _, value in
-            if value == .molecules || value == .experiments { showWorkflow = false; query = "" }
+            if value == .molecules || value == .experiments { showWorkflow = false; query = ""; reportFocus() }
         }
         .sheet(isPresented: $showingConfirmation) {
             if let source = documents.first(where: { $0.id == selectedDocumentId }), let recommendation {
@@ -123,7 +135,7 @@ struct ChemistryPanel: View {
             Button("保存") {
                 Task {
                     do { try await services.library.setMoleculeIdentity(paperId: paperId, occurrenceId: editingMoleculeId,
-                        label: moleculeLabel, name: moleculeName); await reload() }
+                        label: moleculeLabel, name: moleculeName); refresh(); await reload() }
                     catch { self.error = error.localizedDescription }
                 }
             }
@@ -138,7 +150,7 @@ struct ChemistryPanel: View {
                 if molecules.count > 1 {
                     ResearchSearch(text: $query, prompt: "代号、名称、分子式或 SMILES", glass: true)
                 }
-                let matches = molecules.filter { query.isEmpty || ReadingIndex.fields($0).localizedStandardContains(query) }
+                let matches = matchingMolecules
                 if matches.isEmpty { Text("未找到匹配的分子").foregroundStyle(.secondary) }
                 else {
                     let molecule = matches.first { $0.id == focusedMolecule } ?? matches[0]
@@ -257,12 +269,25 @@ struct ChemistryPanel: View {
             ForEach([ChemicalReviewState.unreviewed, .accepted, .rejected], id: \.self) { choice in
                 Button(choice.label) {
                     Task {
-                        do { try await save(choice); await reload() }
+                        do { try await save(choice); refresh(); await reload() }
                         catch { self.error = error.localizedDescription }
                     }
                 }
             }
         } label: { ChemicalReviewBadge(state: state) }.menuStyle(.borderlessButton).fixedSize().help("更改核对状态")
+    }
+
+    private var matchingMolecules: [MoleculeOccurrence] {
+        molecules.filter { query.isEmpty || ReadingIndex.fields($0).localizedStandardContains(query) }
+    }
+
+    private func reportFocus() {
+        if showWorkflow { focused(selectedDocumentId, nil, .molecule); return }
+        if tab == .experiments { focused(selectedDocumentId, focusedExperiment, .experiment) }
+        else {
+            let matches = matchingMolecules
+            focused(selectedDocumentId, matches.first { $0.id == focusedMolecule }?.id ?? matches.first?.id, .molecule)
+        }
     }
 
     private func reload() async {
@@ -273,7 +298,7 @@ struct ChemistryPanel: View {
         do {
             let sources = try await services.library.sourceDocuments(paperId: id)
             let values = try await services.library.chemistryRevisions(paperId: id)
-            let target = initialized ? selectedDocumentId : router.inspector.document ?? ""
+            let target = initialized ? selectedDocumentId : requested.document ?? ""
             let selected = sources.first { $0.id == target } ?? sources.first
             let doc = selected?.id ?? ""
             let advice = try await services.library.chemistryRecommendation(paperId: id, documentId: doc)
@@ -284,11 +309,12 @@ struct ChemistryPanel: View {
             recommendation = advice?.documentRevision == selected?.revision ? advice : nil
             experiments = analysis?.documentRevision == selected?.revision ? analysis?.experiments ?? [] : []
             if !initialized {
-                if router.inspector.tab == .experiments { focusedExperiment = router.inspector.item }
-                if router.inspector.tab == .molecules { focusedMolecule = router.inspector.item }
+                if requested.tab == .experiments { focusedExperiment = requested.item }
+                if requested.tab == .molecules { focusedMolecule = requested.item }
             }
             initialized = true
             selectedDocumentId = doc
+            reportFocus()
         } catch { if token == loadID { self.error = error.localizedDescription; initialized = true } }
     }
 
@@ -311,7 +337,7 @@ struct ChemistryPanel: View {
             } else {
                 _ = try await services.library.addSourceDocument(paperId: id, fileName: url.lastPathComponent, data: data)
             }
-            if paperId == id { await reload() }
+            if paperId == id { refresh(); await reload() }
         } catch { self.error = error.localizedDescription }
     }
 

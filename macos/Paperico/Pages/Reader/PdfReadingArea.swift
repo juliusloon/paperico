@@ -19,9 +19,9 @@ struct PdfReadingArea: View {
     let layout: LibraryLayout
     @Binding var zoom: Double
     @Binding var progress: Double
+    let shared: SharedPdfState
+    let wholePage: Bool
     var onAttachSelection: (String) -> Void
-
-    @State private var shared = SharedPdfState()
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -30,7 +30,7 @@ struct PdfReadingArea: View {
                 layout: layout,
                 backgroundColor: .clear,
                 dark: palette.dark,
-                zoom: zoom,
+                zoom: zoom, wholePage: wholePage,
                 shared: shared,
                 onZoomChange: { next in
                     guard abs(zoom - next) > 0.001 else { return }
@@ -109,6 +109,9 @@ final class SharedPdfState {
         selectionText = nil
         selectionRect = nil
     }
+    var pageNumber = 0
+    var pageCount = 0
+    var pageZoom = 1.0
     var loaded = false
     var failed = false
     // T2.3 focus request; the coordinator applies it once the document is ready.
@@ -240,19 +243,31 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
         }
     }
 
-    func updateZoom(_ zoom: Double) {
+    private var wholePage = false
+
+    func updateZoom(_ zoom: Double, wholePage: Bool) {
         currentZoom = zoom
+        if self.wholePage != wholePage, let view = pdfView {
+            self.wholePage = wholePage
+            let page = view.currentPage
+            view.displayMode = wholePage ? .singlePage : .singlePageContinuous
+            view.autoScales = wholePage
+            if let page { view.go(to: page) }
+            baseFitFactor = view.scaleFactorForSizeToFit
+            lastAppliedZoom = 0
+            scheduleProgress()
+        }
         guard pdfView?.document != nil, abs(lastAppliedZoom - zoom) > 0.001 else { return }
         applyZoom()
     }
 
     private func applyZoom() {
-        guard let pdfView else { return }
+        guard !wholePage, let pdfView else { return }
         let fit = baseFitFactor > 0 ? baseFitFactor : pdfView.scaleFactorForSizeToFit
         guard fit > 0 else { return }
         baseFitFactor = fit
         lastAppliedZoom = currentZoom
-        pdfView.minScaleFactor = fit * 0.6
+        pdfView.minScaleFactor = fit * 0.2
         pdfView.maxScaleFactor = fit * 2.4
         pdfView.scaleFactor = min(pdfView.maxScaleFactor, max(pdfView.minScaleFactor, fit * CGFloat(currentZoom)))
     }
@@ -260,7 +275,7 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
     /// PDFKit owns pinch magnification. Keep the binding and saved zoom in the
     /// same fit-relative units as the toolbar, without reapplying the gesture.
     private func reportZoom() {
-        guard let pdfView, pdfView.document != nil, baseFitFactor > 0 else { return }
+        guard !wholePage, let pdfView, pdfView.document != nil, baseFitFactor > 0 else { return }
         let zoom = Double(pdfView.scaleFactor / baseFitFactor)
         guard zoom.isFinite, abs(currentZoom - zoom) > 0.001 else { return }
         currentZoom = zoom
@@ -274,6 +289,7 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
         guard stored > 0 else { return }
         let position = PDFReadingPosition(progress: stored, pageCount: document.pageCount)
         if let page = document.page(at: position.pageIndex) {
+            if wholePage { pdfView.go(to: page); return }
             let bounds = page.bounds(for: pdfView.displayBox)
             let point = CGPoint(x: bounds.minX, y: bounds.maxY - bounds.height * position.fraction)
             pdfView.go(to: PDFDestination(page: page, at: point))
@@ -335,6 +351,16 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
         #else
         let flipped = true
         #endif
+        if wholePage, let page = pdfView.currentPage {
+            let index = document.index(for: page)
+            guard index < document.pageCount else { return }
+            shared?.pageCount = document.pageCount
+            shared?.pageNumber = index + 1
+            let width = pdfView.convert(page.bounds(for: pdfView.displayBox), from: page).width
+            shared?.pageZoom = Double(width / max(1, pdfView.bounds.width))
+            onProgressChange?(index == document.pageCount - 1 ? 100 : 100 * Double(index) / Double(document.pageCount))
+            return
+        }
         let viewport = pdfView.bounds
         let top = flipped ? viewport.minY : viewport.maxY
         let anchor = CGPoint(x: viewport.midX, y: top)
@@ -444,6 +470,7 @@ struct PlatformPdfView: UIViewRepresentable {
     let backgroundColor: PlatformColor
     let dark: Bool
     let zoom: Double
+    let wholePage: Bool
     let shared: SharedPdfState
     let onZoomChange: (Double) -> Void
     let onProgressChange: (Double) -> Void
@@ -462,7 +489,7 @@ struct PlatformPdfView: UIViewRepresentable {
     func updateUIView(_ view: PDFView, context: Context) {
         view.backgroundColor = backgroundColor
         view.overrideUserInterfaceStyle = dark ? .dark : .light
-        context.coordinator.updateZoom(zoom)
+        context.coordinator.updateZoom(zoom, wholePage: wholePage)
         context.coordinator.loadPaperIfNeeded(paperId: paperId, layout: layout)
         context.coordinator.processPendingFocus()
     }
@@ -478,6 +505,7 @@ struct PlatformPdfView: NSViewRepresentable {
     let backgroundColor: PlatformColor
     let dark: Bool
     let zoom: Double
+    let wholePage: Bool
     let shared: SharedPdfState
     let onZoomChange: (Double) -> Void
     let onProgressChange: (Double) -> Void
@@ -497,7 +525,7 @@ struct PlatformPdfView: NSViewRepresentable {
     func updateNSView(_ view: PDFView, context: Context) {
         view.backgroundColor = backgroundColor
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        context.coordinator.updateZoom(zoom)
+        context.coordinator.updateZoom(zoom, wholePage: wholePage)
         context.coordinator.loadPaperIfNeeded(paperId: paperId, layout: layout)
         context.coordinator.processPendingFocus()
     }
@@ -530,6 +558,13 @@ private final class TrackingPdfView: PDFView {
 
     private func clearScrollBackgrounds(in view: NSView) {
         if let scroll = view as? NSScrollView {
+            // Extend the scroll range at the document ends without masking
+            // the viewport behind opaque top and bottom strips.
+            let insets = displayMode == .singlePage ? NSEdgeInsetsZero : NSEdgeInsets(top: 62, left: 0, bottom: 76, right: 0)
+            if scroll.contentInsets.top != insets.top || scroll.contentInsets.bottom != insets.bottom {
+                scroll.automaticallyAdjustsContentInsets = false
+                scroll.contentInsets = insets
+            }
             scroll.contentView.postsBoundsChangedNotifications = true
             scroll.drawsBackground = false
             scroll.backgroundColor = .clear

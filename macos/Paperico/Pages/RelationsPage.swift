@@ -3,21 +3,29 @@ import SwiftUI
 /// One focus paper, one node for each neighbour. The paths encode adjacency,
 /// while the node lists every reason, including direction and review status.
 struct RelationsPage: View {
+    let domains: [String]
     @Environment(\.palette) private var palette
     @Environment(\.containerWidth) private var containerWidth
     @Environment(AppServices.self) private var services
-    @Environment(ProjectsStore.self) private var projects
     @Environment(PapersStore.self) private var store
     @Environment(SettingsStore.self) private var settings
     @Environment(Router.self) private var router
-    @State private var papers: [PaperListItem] = []
+    @State private var collection: [PaperListItem] = []
+    private var papers: [PaperListItem] {
+        router.libraryDomain.isEmpty ? collection : collection.filter { $0.domainTags.contains(router.libraryDomain) }
+    }
+    private var paperIDs: Set<String> { Set(papers.map(\.id)) }
+    private var linkedExperiments: [LinkedExperiment] {
+        let ids = paperIDs
+        return allExperiments.filter { ids.contains($0.paper.id) }
+    }
     @State private var relations: [LiteratureRelation] = []
     @State private var showRejected = false
     @State private var inferring = false
     @State private var loading = true
     @State private var error = ""
     @State private var notice = ""
-    @State private var linkedExperiments: [LinkedExperiment] = []
+    @State private var allExperiments: [LinkedExperiment] = []
     private var comparison: [String] { router.comparison }
     @State private var reloadID = UUID()
     @State private var expandedID: String?
@@ -38,7 +46,8 @@ struct RelationsPage: View {
     }
 
     private var visibleRelations: [LiteratureRelation] {
-        relations.filter { (showRejected || $0.reviewState != .rejected) &&
+        let ids = paperIDs
+        return relations.filter { ids.contains($0.fromPaperId) && ids.contains($0.toPaperId) && (showRejected || $0.reviewState != .rejected) &&
             (router.relationKind == "all" || $0.kind.rawValue == router.relationKind) }
     }
     private var names: [String: String] { Dictionary(uniqueKeysWithValues: papers.map { ($0.id, $0.displayTitle) }) }
@@ -86,24 +95,27 @@ struct RelationsPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, narrow ? 6 : 16)
         .task(id: projectId) {
             loading = true
             notice = ""; expandedID = nil
             await reload()
         }
-        .onChange(of: mode) { _, _ in router.relationSearch = ""; expandedID = nil; notice = "" }
+        .onChange(of: mode) { _, _ in expandedID = nil; notice = "" }
+        .onChange(of: router.libraryDomain) { _, _ in reconcileScope() }
+        .onChange(of: services.chemistry.changeVersion) { _, _ in Task { await reload() } }
+        .onChange(of: store.papers.map(\.id)) { _, _ in Task { await reload() } }
     }
 
     private var header: some View {
         @Bindable var state = router
         return HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text((isExperiment ? "实验库" : "文献关系") + " · " + (projects.projects.first { $0.id == projectId }?.name ?? "全部论文"))
-                    .font(.system(size: 21, weight: .bold)).lineLimit(1)
-                Text("\(papers.count) 篇文献  ·  \(visibleRelations.count) 条联系  ·  \(linkedExperiments.count) 条实验")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if !router.libraryDomain.isEmpty {
+                Button(router.libraryDomain, systemImage: "xmark.circle.fill") {
+                    router.libraryDomain = ""
+                }.buttonStyle(.link).lineLimit(1)
             }
+            Text(isExperiment ? "\(papers.count) 篇 · \(linkedExperiments.count) 条实验" : "\(papers.count) 篇 · \(visibleRelations.count) 条联系")
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
             if !isExperiment {
                 Picker("浏览方式", selection: $state.relationMode) {
@@ -169,39 +181,19 @@ struct RelationsPage: View {
                     }
                 }.fixedSize(horizontal: false, vertical: true)
             }
-            GeometryReader { geo in
-                let stacked = geo.size.width < 610
-                let layout = stacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 0))
-                layout {
-                    focusCard(focal, stacked: stacked)
-                        .frame(width: stacked ? nil : min(245, geo.size.width * 0.32))
-                        .anchorPreference(key: GraphAnchors.self, value: .bounds) { [focal.id: $0] }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    PaperNetwork(focal: focal, neighbours: neighbours, edges: peers, domains: domains,
+                                 focus: focus, open: { router.go(.reader(paperId: focal.id)) })
+                        .id(focal.id)
                     if neighbours.isEmpty {
-                        ContentUnavailableView("暂时没有匹配的联系", systemImage: "point.3.connected.trianglepath.dotted",
-                            description: Text("切换中心文献、调整筛选条件，或用模型分析上下游。"))
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(neighbours) { paper in
-                                    peerCard(paper, edges: peers[paper.id] ?? [])
-                                        .anchorPreference(key: GraphAnchors.self, value: .bounds) { [paper.id: $0] }
-                                        .padding(.leading, stacked ? 0 : 58)
-                                        .padding(.vertical, 6)
-                                }
-                            }.padding(.trailing, 5).frame(minHeight: stacked ? 0 : geo.size.height)
-                        }.id(focal.id)
+                        Text("暂无匹配的联系。可以切换中心文献或调整筛选。").foregroundStyle(.secondary)
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlayPreferenceValue(GraphAnchors.self) { anchors in
-                    if !stacked, let origin = anchors[focal.id] {
-                        let source = geo[origin]
-                        let endpoints = anchors.filter { $0.key != focal.id }.map { geo[$0.value] }
-                        Branches(source: source, endpoints: endpoints, color: palette.accent)
-                            .allowsHitTesting(false).clipped()
+                    ForEach(neighbours) { paper in
+                        peerCard(paper, edges: peers[paper.id] ?? [])
                     }
-                }
-            }
+                }.padding(.trailing, 4)
+            }.id(focal.id)
         } else { ContentUnavailableView("文献集为空", systemImage: "books.vertical") }
     }
 
@@ -209,19 +201,6 @@ struct RelationsPage: View {
         router.relationFocus = id
         router.relationSearch = ""
         expandedID = nil; notice = ""
-    }
-
-    private func focusCard(_ paper: PaperListItem, stacked: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !stacked { PaperCover(id: paper.id, width: 84) }
-            Text("中心文献").font(.caption.bold()).foregroundStyle(palette.accent)
-            Text(paper.displayTitle).font(.system(size: stacked ? 14 : 16, weight: .semibold, design: .serif))
-                .lineLimit(stacked ? 2 : 6).help(paper.displayTitle)
-            if !stacked && !paper.byline.isEmpty { Text(paper.byline).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            Button("打开论文", systemImage: "book") { router.go(.reader(paperId: paper.id)) }.buttonStyle(.link)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-            .background(palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 17))
-            .overlay(RoundedRectangle(cornerRadius: 17).stroke(palette.accent.opacity(0.28)))
     }
 
     private func peerCard(_ paper: PaperListItem, edges: [LiteratureRelation]) -> some View {
@@ -399,15 +378,21 @@ struct RelationsPage: View {
                 }
             }
             guard token == reloadID, scope == projectId, !Task.isCancelled else { return }
-            papers = list; relations = edges; linkedExperiments = experiments
-            let ids = Set(experiments.map(\.id))
-            router.comparison = comparison.filter { ids.contains($0) }
-            if comparison.isEmpty { router.comparing = false }
-            if !list.contains(where: { $0.id == selectedPaperId }) {
-                let counts = Dictionary(grouping: visibleRelations.flatMap { [$0.fromPaperId, $0.toPaperId] }, by: { $0 })
-                router.relationFocus = list.max { (counts[$0.id]?.count ?? 0) < (counts[$1.id]?.count ?? 0) }?.id
-            }
+            collection = list
+            relations = edges
+            allExperiments = experiments
+            reconcileScope()
         } catch is CancellationError {} catch { if token == reloadID { self.error = error.localizedDescription } }
+    }
+
+    private func reconcileScope() {
+        let ids = Set(linkedExperiments.map(\.id))
+        router.comparison = comparison.filter { ids.contains($0) }
+        if comparison.count < 2 { router.comparing = false }
+        if !paperIDs.contains(selectedPaperId ?? "") {
+            let counts = Dictionary(grouping: visibleRelations.flatMap { [$0.fromPaperId, $0.toPaperId] }, by: { $0 })
+            router.relationFocus = papers.max { (counts[$0.id]?.count ?? 0) < (counts[$1.id]?.count ?? 0) }?.id
+        }
     }
 
     private func inferRelations() async {
@@ -447,28 +432,94 @@ struct RelationsPage: View {
     }
 }
 
-private struct GraphAnchors: PreferenceKey {
-    static var defaultValue: [String: Anchor<CGRect>] { [:] }
-    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
+/// A local graph keeps labels separated. The full set of evidence rows follows it.
+private struct PaperNetwork: View {
+    let focal: PaperListItem
+    let neighbours: [PaperListItem]
+    let edges: [String: [LiteratureRelation]]
+    let domains: [String]
+    let focus: (String) -> Void
+    let open: () -> Void
+    @State private var offset = 0
+    @Environment(\.palette) private var palette
 
-private struct Branches: View {
-    let source: CGRect
-    let endpoints: [CGRect]
-    let color: Color
     var body: some View {
-        Canvas { context, size in
-            for rect in endpoints where rect.maxY > 0 && rect.minY < size.height {
-                var path = Path()
-                let end = CGPoint(x: rect.minX, y: rect.midY)
-                path.move(to: CGPoint(x: source.maxX, y: source.midY))
-                path.addCurve(to: end, control1: CGPoint(x: source.maxX + 38, y: source.midY),
-                              control2: CGPoint(x: rect.minX - 38, y: rect.midY))
-                context.stroke(path, with: .color(color.opacity(0.42)), lineWidth: 1.4)
-                context.fill(Path(ellipseIn: CGRect(x: end.x - 3, y: end.y - 3, width: 6, height: 6)), with: .color(color))
-            }
-        }.accessibilityHidden(true)
+        VStack(spacing: 8) {
+            GeometryReader { geo in
+                let size = geo.size
+                let limit = size.width < 540 ? 6 : 8
+                let start = offset < neighbours.count ? offset : 0
+                let visible = Array(neighbours.dropFirst(start).prefix(limit))
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                let positions = visible.indices.map { position($0, count: visible.count, size: size) }
+                ZStack {
+                    Canvas { context, _ in
+                        for (index, paper) in visible.enumerated() {
+                            let end = positions[index]
+                            let links = edges[paper.id] ?? []
+                            var path = Path()
+                            path.move(to: center)
+                            path.addLine(to: end)
+                            context.stroke(path, with: .color(color(for: paper).opacity(0.52)),
+                                           lineWidth: 1 + min(3, CGFloat(links.count) * 0.45))
+                            for edge in links where edge.kind == .upstream {
+                                let a = edge.fromPaperId == focal.id ? center : end
+                                let b = edge.fromPaperId == focal.id ? end : center
+                                let t = atan2(b.y - a.y, b.x - a.x)
+                                let tip = CGPoint(x: center.x * 0.45 + end.x * 0.55, y: center.y * 0.45 + end.y * 0.55)
+                                var arrow = Path()
+                                for angle in [t - 0.55, t + 0.55] {
+                                    arrow.move(to: tip)
+                                    arrow.addLine(to: CGPoint(x: tip.x - 8 * cos(angle), y: tip.y - 8 * sin(angle)))
+                                }
+                                context.stroke(arrow, with: .color(.primary), lineWidth: 1.8)
+                            }
+                        }
+                    }.allowsHitTesting(false)
+                    Button(action: open) {
+                        VStack(spacing: 5) {
+                            Image(systemName: "book.fill").foregroundStyle(palette.accent)
+                            Text(focal.displayTitle).font(.system(size: 12, weight: .semibold)).lineLimit(3)
+                                .multilineTextAlignment(.center)
+                        }.padding(9).frame(width: min(172, size.width * 0.32))
+                            .background(palette.gray0, in: RoundedRectangle(cornerRadius: 15))
+                            .overlay(RoundedRectangle(cornerRadius: 15).stroke(palette.accent.opacity(0.55)))
+                    }.buttonStyle(.plain).position(center).help("打开论文 · " + focal.displayTitle)
+                    ForEach(visible.indices, id: \.self) { i in
+                        let paper = visible[i]
+                        Button { focus(paper.id) } label: {
+                            VStack(spacing: 4) {
+                                Text("\(edges[paper.id]?.count ?? 0)")
+                                    .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+                                    .frame(width: 26, height: 26).background(color(for: paper), in: Circle())
+                                Text(paper.displayTitle).lineLimit(2).multilineTextAlignment(.center)
+                                    .font(.system(size: 11, weight: .medium)).padding(.horizontal, 4)
+                                    .background(palette.gray50, in: RoundedRectangle(cornerRadius: 4))
+                            }.frame(width: min(124, size.width * 0.23)).contentShape(Rectangle())
+                        }.buttonStyle(.plain).position(positions[i])
+                            .help("切换中心 · " + paper.displayTitle)
+                    }
+                    if neighbours.count > limit {
+                        Button("换一组") { offset = start + limit < neighbours.count ? start + limit : 0 }
+                            .buttonStyle(.link).font(.caption)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    }
+                }
+            }.frame(height: neighbours.isEmpty ? 120 : 320)
+            Text("点击节点切换中心 · 数字为联系数 · 颜色按领域分布 · 箭头指向下游")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(12).background(palette.gray50, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
+            .onChange(of: neighbours.map(\.id)) { _, _ in offset = 0 }
+    }
+
+    private func position(_ index: Int, count: Int, size: CGSize) -> CGPoint {
+        let angle = Double(index) * 2 * .pi / Double(count) - .pi / 2
+        return CGPoint(x: size.width / 2 + cos(angle) * (size.width * 0.38),
+                       y: size.height / 2 + sin(angle) * (size.height / 2 - 32))
+    }
+
+    private func color(for paper: PaperListItem) -> Color {
+        DomainColors.color(domains.firstIndex(where: paper.domainTags.contains) ?? -1)
     }
 }

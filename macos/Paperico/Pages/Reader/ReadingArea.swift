@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 
 enum ReaderViewMode: String {
@@ -16,12 +17,17 @@ struct ReadingArea: View {
     @Environment(Router.self) private var router
     var toolsObscured = false
     @Binding var leftWidth: CGFloat
+    let evidence: [ReaderEvidence]
+    let selectedEvidence: Int
+    let onEvidence: (ReaderEvidence) -> Void
 
     @State private var viewModeOverride: ReaderViewMode?
     @State private var pdfVisited = false
     @State private var textProgress: Double = 0
     @State private var pdfProgress: Double = 0
     @State private var pdfZoom: Double = 1
+    @State private var pdfState = SharedPdfState()
+    @AppStorage("reader.pdfWholePage") private var wholePage = true
     @State private var retranslateBusy = false
     @State private var retranslateRequestedFor = ""
     @State private var retranslateError = ""
@@ -81,15 +87,20 @@ struct ReadingArea: View {
                     layout: services.library.layout,
                     zoom: $pdfZoom,
                     progress: $pdfProgress,
+                    shared: pdfState, wholePage: wholePage,
                     onAttachSelection: { snippet in
                         readerStore.addAttachedContext(AttachedContext(
                             type: "text_selection", refBlockId: nil, refEntityId: nil, snippet: snippet
                         ))
                     }
                 )
-                .padding(.top, 62).padding(.bottom, 72)
+                // Only the paged presentation reserves room for the two floating controls.
+                // Continuous reading keeps its full-height scroll surface.
+                .padding(.top, wholePage ? 60 : 0)
+                .padding(.bottom, wholePage ? 76 : 0)
                 .opacity(viewMode == .pdf ? 1 : 0)
                 .allowsHitTesting(viewMode == .pdf)
+                .accessibilityHidden(viewMode != .pdf)
             }
 
             VStack(alignment: .trailing, spacing: 8) {
@@ -211,29 +222,49 @@ struct ReadingArea: View {
                 .disabled(paper == nil || blocks.isEmpty || paperProcessing || retranslateBusy)
                 .help("重新翻译").accessibilityLabel("重新翻译")
                 .accessibilityValue(retranslateActive ? "正在翻译" : "")
-                HStack(spacing: 7) {
-                    ZStack {
-                        Circle().stroke(palette.gray300, lineWidth: 2)
-                        Circle().trim(from: 0, to: activeProgress / 100)
-                            .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }.frame(width: ControlSpec.iconSize, height: ControlSpec.iconSize)
-                    Text(viewMode == .pdf ? String(format: "%.1f%%", activeProgress) : "\(Int(activeProgress.rounded()))%")
-                        .font(.system(size: 12, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.gray700)
+                if viewMode == .pdf && wholePage {
+                    HStack(spacing: 0) {
+                        scaleButton(icon: "chevron.left", help: "上一页") { pdfState.pdfView?.goToPreviousPage(nil) }
+                            .disabled(pdfState.pageNumber <= 1)
+                        Text("\(pdfState.pageNumber)/\(pdfState.pageCount)")
+                            .monospacedDigit().font(.system(size: 12, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.75).frame(width: 54)
+                        scaleButton(icon: "chevron.right", help: "下一页") { pdfState.pdfView?.goToNextPage(nil) }
+                            .disabled(pdfState.pageNumber >= pdfState.pageCount)
+                    }.frame(height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
+                } else {
+                    HStack(spacing: 7) {
+                        ZStack {
+                            Circle().stroke(palette.gray300, lineWidth: 2)
+                            Circle().trim(from: 0, to: activeProgress / 100)
+                                .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }.frame(width: ControlSpec.iconSize, height: ControlSpec.iconSize)
+                        Text(viewMode == .pdf ? String(format: "%.1f%%", activeProgress) : "\(Int(activeProgress.rounded()))%")
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.gray700)
+                    }
+                    .frame(width: 84, height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
+                    .help("阅读进度")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("阅读进度")
+                    .accessibilityValue("\(Int(activeProgress.rounded()))%")
                 }
-                .frame(width: 84, height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
-                .help("阅读进度")
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("阅读进度")
-                .accessibilityValue("\(Int(activeProgress.rounded()))%")
                 HStack(spacing: 0) {
                     scaleButton(icon: "minus", help: "缩小") { changeReadingScale(-1) }.keyboardShortcut("-")
-                    Text(viewMode == .pdf ? "\(Int((pdfZoom * 100).rounded()))%" : "\(Int(readerStore.fontSize))")
-                        .font(.system(size: 12, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.gray700).frame(width: 48)
+                    if viewMode == .pdf {
+                        Button { wholePage.toggle() } label: {
+                            Text(wholePage ? "整页" : "\(Int((pdfZoom * 100).rounded()))%")
+                                .frame(width: 48, height: ControlSpec.height).contentShape(Rectangle())
+                        }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(wholePage ? palette.accent : palette.gray700)
+                            .help(wholePage ? "切换到连续滚动" : "显示完整单页")
+                            .accessibilityLabel(wholePage ? "切换到连续滚动" : "显示完整单页")
+                    } else {
+                        Text("\(Int(readerStore.fontSize))").font(.system(size: 12, weight: .medium))
+                            .monospacedDigit().foregroundStyle(palette.gray700).frame(width: 48)
+                    }
                     scaleButton(icon: "plus", help: "放大") { changeReadingScale(1) }.keyboardShortcut("+")
                 }.frame(width: 112, height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
             }
@@ -302,8 +333,10 @@ struct ReadingArea: View {
 
     private func changeReadingScale(_ direction: Int) {
         if viewMode == .pdf {
-            let next = pdfZoom + Double(direction) * 0.1
-            let clamped = min(2.4, max(0.6, (next * 100).rounded() / 100))
+            let base = wholePage ? pdfState.pageZoom : pdfZoom
+            wholePage = false
+            let next = base + Double(direction) * 0.1
+            let clamped = min(2.4, max(0.2, (next * 100).rounded() / 100))
             pdfZoom = clamped
             if !paperId.isEmpty { LocalPrefs.setPdfZoom(clamped, paperId: paperId) }
         } else {
@@ -336,7 +369,8 @@ struct ReadingArea: View {
     private var textReadingScroll: some View {
         if let detail = readerStore.paper, !detail.blocks.isEmpty {
             PaperDocumentView(
-                detail: detail, annotations: readerStore.nodeAnnotations,
+                detail: detail, evidence: evidence, selectedEvidence: selectedEvidence, onEvidence: onEvidence,
+                annotations: readerStore.nodeAnnotations,
                 onAnnotation: { id, field, value, phase in
                     if phase == "cancel" { readerStore.cancelPendingAnnotation() }
                     else {

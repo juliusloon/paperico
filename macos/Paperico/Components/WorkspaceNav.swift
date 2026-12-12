@@ -67,9 +67,7 @@ struct WorkspaceMenuRequest: Identifiable {
         var items = [
             NavPage(page: .home, label: "最近阅读", icon: "clock"),
             NavPage(page: .library, label: "论文库", icon: Ic.library),
-            NavPage(page: .methods, label: "方法索引", icon: Ic.layers),
-            NavPage(page: .relations, label: "文献关系", icon: "point.3.connected.trianglepath.dotted"),
-            NavPage(page: .experiments, label: "实验库", icon: "flask")
+            NavPage(page: .methods, label: "方法索引", icon: Ic.layers)
         ]
         if let id = currentPaperId ?? lastPaperId, !id.isEmpty {
             items.append(NavPage(page: .reader(paperId: id), label: "阅读器", icon: Ic.bookOpen))
@@ -238,17 +236,17 @@ private struct WorkspaceNavSurface: View {
                             Image.ic(item.icon).font(.system(size: 13)).frame(width: 20)
                             Text(item.label).font(.system(size: 13))
                             Spacer(minLength: 0)
-                            if item.page == router.page {
+                            if item.page == router.workspace {
                                 Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(palette.accent)
                             }
                         }
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 9).frame(height: 40)
-                        .background(Color.primary.opacity(item.page == router.page ? 0.07 : 0),
+                        .background(Color.primary.opacity(item.page == router.workspace ? 0.07 : 0),
                                     in: RoundedRectangle(cornerRadius: CornerRadius.inset))
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                        .accessibilityAddTraits(item.page == router.page ? .isSelected : [])
+                        .accessibilityAddTraits(item.page == router.workspace ? .isSelected : [])
                 }
             }.padding(8)
         }

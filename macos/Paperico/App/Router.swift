@@ -18,12 +18,19 @@ final class Router {
         case overview = "概览", molecules = "分子", experiments = "实验"
     }
     struct Destination {
-        let tab: Inspector
+        var tab: Inspector
         var document: String? = nil
         var item: String? = nil
         var showConversation = false
     }
     var page: Page = .home
+    // A library lens retains the collection, scroll position and filters of its parent.
+    var workspace: Page {
+        switch page {
+        case .relations, .experiments: .library
+        default: page
+        }
+    }
     var returnPage: Page = .library
     var inspector = Destination(tab: .overview)
     var relationFocus: String?

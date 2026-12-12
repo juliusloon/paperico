@@ -86,3 +86,20 @@
 /* Reader chrome follows system type; only the paper body keeps its reading face. */
 .outline-title,.paper-header,.footer-row{font-family:system-ui,-apple-system,sans-serif}
 .paper-header h1,.paper-header>p{font-family:Charter,"Iowan Old Style","Songti SC",Georgia,serif;font-weight:700}.paper-header h1{margin-top:0}.paper-header>p{font-size:clamp(19px,1.9vw,24px);line-height:1.55}
+
+/* A compact evidence rail remains usable even when narrative annotations collapse. */
+.evidence-links{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px;padding:4px 35px 9px 8px}
+.evidence-link{font:600 11px/1.45 system-ui;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;border:1px solid color-mix(in srgb,currentColor 24%,transparent);border-radius:14px;padding:4px 9px;color:var(--accent);background:var(--accent-soft);cursor:pointer}
+.evidence-link.molecule{color:#087359;background:#10987716}
+[data-theme=dark] .evidence-link.molecule{color:#72dfbc}
+.evidence-link.molecule::before{content:"⬡ ";font-weight:700}
+.evidence-link:hover,.evidence-link:focus-visible{border-color:currentColor}
+.evidence-link[aria-pressed=true]{background:var(--accent);color:var(--accent-foreground)}
+.evidence-link.molecule[aria-pressed=true]{background:#087359;color:white}
+.outline-hidden.has-evidence .document-row{grid-template-columns:84px minmax(0,1fr)}
+.outline-hidden.has-evidence .content{padding-left:12px}
+.outline-hidden.has-evidence .outline:has(.evidence-links){display:block;visibility:visible;opacity:1;pointer-events:auto;transform:none;width:auto;padding:0}
+.outline-hidden.has-evidence .outline:has(.evidence-links)>:not(.evidence-links){display:none}
+.outline-hidden.has-evidence .outline:has(.evidence-links)::before{display:none}
+.outline-hidden.has-evidence .evidence-links{padding:4px 0 8px 7px;justify-content:flex-end}
+.outline-hidden.has-evidence .evidence-link{padding-inline:7px}

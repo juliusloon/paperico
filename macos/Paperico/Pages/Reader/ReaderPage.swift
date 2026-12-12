@@ -18,7 +18,28 @@ struct ReaderPage: View {
     @State private var presentsHiddenPanels = false
     @State private var original: ChemicalSourcePreview?
     @State private var hideInspector = false
-    @State private var tab: Router.Inspector = .overview
+    @State private var destination = Router.Destination(tab: .overview)
+    @State private var evidence: [ReaderEvidence] = []
+    @State private var evidenceError = ""
+    private struct Focus: Equatable {
+        let document: String
+        let item: String
+        let kind: ReaderEvidence.Kind
+
+        init(_ document: String, _ item: String, _ kind: ReaderEvidence.Kind) {
+            self.document = document
+            self.item = item
+            self.kind = kind
+        }
+
+        init(_ record: ReaderEvidence) {
+            self.init(record.document, record.item, record.kind)
+        }
+    }
+    @State private var activeEvidence: Focus?
+    @State private var requestID = UUID()
+    @State private var refreshID = UUID()
+    @State private var showWorkflow = false
 
     private var paperStatus: PaperStatus? { readerStore.paper?.paper.statusEnum }
 
@@ -69,10 +90,21 @@ struct ReaderPage: View {
             }
         }
         .onAppear {
-            tab = router.inspector.tab
-            if tab != .overview || router.inspector.showConversation { presentsHiddenPanels = !floatingPanelsFit(containerWidth) }
+            destination = router.inspector
+            if destination.tab != .overview || router.inspector.showConversation { presentsHiddenPanels = !floatingPanelsFit(containerWidth) }
         }
         .task(id: paperId) { await bootstrap() }
+        .task(id: "\(refreshID)-\(services.chemistry.changeVersion)-\(readerStore.paper?.paper.id ?? "")-\(paperStatus?.rawValue ?? "")") {
+            guard let detail = readerStore.paper, detail.paper.id == paperId else { return }
+            do {
+                let items = try await services.library.readerEvidence(paperId: paperId, blocks: detail.blocks)
+                guard !Task.isCancelled else { return }
+                evidence = items
+                evidenceError = ""
+            } catch {
+                if !Task.isCancelled { evidenceError = error.localizedDescription }
+            }
+        }
         .task(id: "\(paperId):\(services.pipeline.isProcessing(paperId))") { await pollLoop() }
         .task { await perfLoop() }
         .onChange(of: readerStore.attachedContext.count) { oldValue, newValue in
@@ -80,6 +112,18 @@ struct ReaderPage: View {
             hideInspector = false
             presentsHiddenPanels = !floatingPanelsFit(containerWidth)
         }
+    }
+
+    private func selectEvidence(_ item: ReaderEvidence?, workflow: Bool = false) {
+        original = nil
+        activeEvidence = item.map(Focus.init)
+        showWorkflow = workflow
+        destination = Router.Destination(tab: item.map { $0.kind == .molecule ? .molecules : .experiments }
+                                            ?? (workflow ? .molecules : .overview),
+                                         document: item?.document, item: item?.item)
+        requestID = UUID()
+        hideInspector = false
+        presentsHiddenPanels = !floatingPanelsFit(containerWidth)
     }
 
     private func bootstrap() async {
@@ -152,7 +196,9 @@ struct ReaderPage: View {
             // margins still leave room to dismiss without squeezing the chat.
             let drawerWidth = visible ? rightWidth : min(rightWidth, max(0, shell.size.width - 24))
             ZStack(alignment: .trailing) {
-                ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth)
+                ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth,
+                            evidence: evidence, selectedEvidence: evidence.firstIndex { Focus($0) == activeEvidence } ?? -1,
+                            onEvidence: { selectEvidence($0) })
                     .environment(\.containerWidth, shell.size.width - (visible ? rightWidth + 24 : 0))
                     .disabled(original != nil)
                     .accessibilityHidden(original != nil)
@@ -170,7 +216,11 @@ struct ReaderPage: View {
                         .transition(.opacity)
                 }
                 // Keep the card and chat state mounted when switching between inline and drawer presentation.
-                RightPanel(tab: $tab, close: {
+                RightPanel(destination: $destination, requestID: requestID, workflow: showWorkflow,
+                           evidence: evidence, evidenceError: evidenceError, select: selectEvidence,
+                           focused: { document, id, kind in
+                    activeEvidence = id.map { Focus(document, $0, kind) }
+                }, refresh: { refreshID = UUID() }, close: {
                     if visible { hideInspector = true }
                     presentsHiddenPanels = false
                 }, revealEvidence: { original = nil; presentsHiddenPanels = false },
@@ -200,7 +250,10 @@ struct ReaderPage: View {
             .onChange(of: visible) { _, inline in
                 if inline { presentsHiddenPanels = false }
             }
-            .onChange(of: tab) { _, _ in original = nil }
+            .onChange(of: destination.tab) { _, value in
+                original = nil
+                if value == .overview { activeEvidence = nil }
+            }
             .onChange(of: readerStore.pendingScrollTarget) { _, target in if target != nil { original = nil } }
             .onExitCommand {
                 if presentsHiddenPanels { presentsHiddenPanels = false }

@@ -44,7 +44,7 @@ struct MethodsPage: View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return items.filter {
             (categoryFilter.isEmpty || $0.category == categoryFilter) &&
-            (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
+            (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.definitionZh.localizedCaseInsensitiveContains(search))
         }.sorted {
             if sortMode == "name" {
                 let order = $0.name.localizedStandardCompare($1.name)
@@ -274,7 +274,7 @@ struct MethodsPage: View {
             Spacer(minLength: 0)
             PillIconMenu(title: "排序方法", icon: "arrow.up.arrow.down", selection: $sortMode,
                 options: [("name", "首字母（A–Z）"), ("recent", "最近添加（新到旧）")], active: sortMode == "name")
-            PillSearchField(text: $query, prompt: "搜索方法名称...") {
+            PillSearchField(text: $query, prompt: "搜索名称或定义") {
                 Task { await load() }
             }
 
@@ -284,16 +284,12 @@ struct MethodsPage: View {
         .frame(minHeight: 56)
     }
 
-    private var methodColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 280), spacing: 12)]
-    }
-
     @ViewBuilder
     private var contentArea: some View {
         ScrollView {
             if loading {
-                LazyVGrid(columns: methodColumns, spacing: 12) {
-                    ForEach(0..<4) { _ in SkeletonCard() }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(0..<8) { _ in Capsule().fill(.quaternary).frame(height: 14).padding(18) }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -306,9 +302,9 @@ struct MethodsPage: View {
                 .frame(maxWidth: .infinity, minHeight: 380)
                 .padding(.top, 40)
             } else {
-                LazyVGrid(columns: methodColumns, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(filteredItems) { item in
-                        MethodCard(item: item, groupName: groups.first { $0.id == item.category }?.name ?? MethodCategory.label(item.category), selected: selectedIds.contains(item.id), selectionMode: selectionMode,
+                        MethodRow(item: item, groupName: groups.first { $0.id == item.category }?.name ?? MethodCategory.label(item.category), selected: selectedIds.contains(item.id), selectionMode: selectionMode,
                             editing: editingId == item.id, saving: saving,
                             onToggle: { toggleSelection(item.id) }, onEdit: { editingId = item.id },
                             onDelete: { deletingItem = item },
@@ -324,9 +320,9 @@ struct MethodsPage: View {
     }
 }
 
-// MARK: - Method card
+// MARK: - Method row
 
-struct MethodCard: View {
+struct MethodRow: View {
     @Environment(\.palette) private var palette
     @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -357,30 +353,43 @@ struct MethodCard: View {
                 WorkspaceItemEditor(name: $draftName, namePrompt: "方法名称", detail: $draftDefinition,
                                     detailPrompt: "方法说明", busy: saving, onSave: save, onCancel: onCancel)
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(spacing: 10) {
+                    if selectionMode {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(palette.accent)
+                    } else {
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                    }
                     Circle().fill(categoryColor).frame(width: 8, height: 8)
-                    Text(item.name).font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(palette.gray800)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                }
+                    Text(item.name).font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.gray900).truncationMode(.tail)
+                        .frame(maxWidth: 240, alignment: .leading).layoutPriority(1)
+                    if !expanded {
+                        Text(item.definitionZh).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Text(groupName).font(.caption).foregroundStyle(categoryColor)
+                        .frame(maxWidth: 92, alignment: .trailing)
+                    Text("\(item.papers.count) 篇").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        .fixedSize()
+                }.lineLimit(1).frame(minHeight: 28).contentShape(Rectangle())
+                    .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+                    .accessibilityAction { activate() }.help(item.name + " · " + item.definitionZh)
+            }
+            if expanded && !editing && !selectionMode {
+                Text(item.name).font(.headline).textSelection(.enabled)
                 if !item.definitionZh.isEmpty {
-                    Text(item.definitionZh).font(.system(size: 14)).lineSpacing(4)
-                        .foregroundStyle(palette.gray600).padding(.leading, 16)
+                    Text(item.definitionZh).lineSpacing(4).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            HStack(spacing: 8) {
-                Text(groupName).font(.system(size: 11))
-                    .foregroundStyle(categoryColor).padding(.horizontal, 7).padding(.vertical, 4)
-                    .liquidInset(cornerRadius: CornerRadius.chip, tint: categoryColor.opacity(0.08))
-                Spacer(minLength: 0)
-                Text("\(item.papers.count) 篇论文").font(.system(size: 11)).foregroundStyle(palette.gray500)
-            }
-            if expanded && !editing {
                 VStack(spacing: 4) {
                     ForEach(item.papers, id: \.paperId) { paper in
-                        Button { router.go(.reader(paperId: paper.paperId)) } label: {
+                        Button {
+                            if let id = paper.blockIds.first {
+                                router.pendingCitationSource = ChatSourceRef(token: id, kind: .block, paperId: paper.paperId, blockId: id)
+                            }
+                            router.go(.reader(paperId: paper.paperId))
+                        } label: {
                             HStack(spacing: 8) {
                                 Text(paper.title).font(.system(size: 12.5)).lineLimit(1)
                                 Spacer(minLength: 0)
@@ -393,26 +402,17 @@ struct MethodCard: View {
                 }
             }
         }
-        .padding(17).frame(minHeight: 142, alignment: .topLeading)
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .liquidPanel(tint: selected || editing ? palette.accentFaint : nil)
-        .overlay {
-            RoundedRectangle(cornerRadius: CornerRadius.card, style: .continuous)
-                .stroke(selected || editing ? palette.accent.opacity(0.6) : (hovered ? palette.gray300 : .clear))
-        }
-        .clipShape(RoundedRectangle(cornerRadius: CornerRadius.card, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: CornerRadius.card, style: .continuous))
+        .padding(.horizontal, 12).padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected || editing ? palette.accentSoft : (hovered || expanded ? palette.accentFaint : .clear),
+                    in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .bottom) { Divider() }
+        .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .onTapGesture {
-            guard !editing else { return }
-            if selectionMode { onToggle() }
-            else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { expanded.toggle() } }
-        }
+        .onTapGesture(perform: activate)
         #if os(macOS)
-        .workspaceDraggable(kind: .methods, ids: dragIds, title: item.name, subtitle: groupName, enabled: !editing, palette: palette, dragHeight: expanded ? 80 : nil) {
-            if selectionMode { onToggle() }
-            else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { expanded.toggle() } }
-        }
+        .workspaceDraggable(kind: .methods, ids: dragIds, title: item.name, subtitle: groupName,
+                            enabled: !editing, palette: palette, dragHeight: expanded ? 48 : nil, onClick: activate)
         #endif
         .contextMenu {
             Button(selected ? "取消选择" : "多选", systemImage: selected ? Ic.checkSquare : Ic.square, action: onToggle)
@@ -423,6 +423,12 @@ struct MethodCard: View {
         .onChange(of: editing) { _, active in
             if active { draftName = item.name; draftDefinition = item.definitionZh }
         }
+    }
+
+    private func activate() {
+        guard !editing else { return }
+        if selectionMode { onToggle() }
+        else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { expanded.toggle() } }
     }
 
     private func save() {
