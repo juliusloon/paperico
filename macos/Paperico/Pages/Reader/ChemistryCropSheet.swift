@@ -6,6 +6,7 @@ struct ChemistryCropSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppServices.self) private var services
     let source: SourceDocument
+    var initialPage = 0
     let onSubmit: (ChemistryScope, Data, Bool) async throws -> Void
     @State private var pageText = "1"
     @State private var page = 0
@@ -82,7 +83,7 @@ struct ChemistryCropSheet: View {
                 }
             }
         }.padding(SheetSpec.padding).frame(width: 640)
-            .task { loadPage() }
+            .task { pageText = String(initialPage + 1); loadPage() }
     }
 
     private func loadPage() {

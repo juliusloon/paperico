@@ -1,9 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Mirrors projects/LibraryPage.tsx: project sidebar, toolbar, selection bar,
-/// paper card grid, upload sheet, drag-to-project on desktop.
-/// 窄窗口沿用桌面侧栏轨道，展开后点击空白收回。
+/// Shared collection scope for recent reading, papers and evidence exploration.
 struct LibraryPage: View {
     @Environment(\.palette) private var palette
     @Environment(\.containerWidth) private var containerWidth
@@ -16,15 +14,21 @@ struct LibraryPage: View {
     @State private var projectSidebarCollapsed = false
     @State private var temporarilyExpanded = false
     @State private var newProjectName = ""
-    @State private var searchQuery = ""
+    @State private var index: [String: ReadingIndex] = [:]
+    @State private var indexing = false
+    private var home: Bool { router.page == .home }
+    private var exploring: Bool { router.page == .relations }
+    private var compactContent: Bool { containerWidth < 850 }
+    private var projectName: String {
+        projectsStore.projects.first { $0.id == papersStore.filter.projectId }?.name ?? "全部论文"
+    }
     @State private var showUpload = false
     @State private var showZoteroImport = false
     @State private var uploading = false
     @State private var uploadError = ""
     @State private var selectionMode = false
     @State private var selectedIds: Set<String> = []
-    @State private var statusFilter = "all"
-    @State private var sortMode = "recent"
+
     @State private var targetProjectId = ""
     @State private var newCollectionKind = LiteratureCollectionKind.project.rawValue
     @State private var newCollectionParentId = ""
@@ -33,9 +37,6 @@ struct LibraryPage: View {
     @State private var actionError = ""
     @State private var renamingProjectId: String?
     @State private var renamingProjectName = ""
-    @State private var renamingPaperId: String?
-    @State private var renamingPaperTitle = ""
-    @State private var savingPaperTitle = false
     @State private var paperPendingDelete: PaperListItem?
     @State private var projectPendingDelete: ProjectGroup?
     @State private var showBatchDeleteConfirm = false
@@ -52,9 +53,17 @@ struct LibraryPage: View {
     // MARK: derived data
 
     private var visiblePapers: [PaperListItem] {
+        let statusFilter = router.libraryStatus
+        let sortMode = home ? "opened" : router.librarySort
         var list = statusFilter == "all" ? papersStore.papers : papersStore.papers.filter { $0.status == statusFilter }
+        let query = router.librarySearch
+        if !router.libraryDomain.isEmpty { list = list.filter { $0.domainTags.contains(router.libraryDomain) } }
+        if !query.isEmpty { list = list.filter { (index[$0.id] ?? ReadingIndex()).matches($0, query: query) } }
         list.sort { a, b in
             switch sortMode {
+            case "opened":
+                if (a.id == router.lastPaperId) != (b.id == router.lastPaperId) { return a.id == router.lastPaperId }
+                return (a.lastOpenedAt ?? "", a.createdAt) > (b.lastOpenedAt ?? "", b.createdAt)
             case "title": return a.displayTitle.localizedCaseInsensitiveCompare(b.displayTitle) == .orderedAscending
             case "year": return (b.year ?? 0) < (a.year ?? 0)
             case "status": return statusLabel(a).compare(statusLabel(b)) == .orderedAscending
@@ -86,9 +95,23 @@ struct LibraryPage: View {
         WorkspaceSplitLayout(compact: isCompact, collapsed: projectSidebarCollapsed, temporarilyExpanded: $temporarilyExpanded) {
             sidebar
         } content: {
-            mainColumn
+            if exploring { RelationsPage().trafficLightTopPadding(4) }
+            else { mainColumn }
         }
         .task { await projectsStore.fetch(); await papersStore.fetch(); await pollLoop() }
+        .task(id: IndexRequest(ids: papersStore.papers.map { $0.id + $0.status }, version: services.chemistry.changeVersion)) {
+            guard !exploring else { return }
+            indexing = true
+            var entries: [String: ReadingIndex] = [:]
+            for paper in papersStore.papers {
+                if Task.isCancelled { return }
+                do { entries[paper.id] = try await services.library.readingIndex(paper.id) }
+                catch { actionError = "部分化学或方法数据无法加载，\(error.localizedDescription)" }
+            }
+            if !Task.isCancelled { index = entries; indexing = false }
+        }
+        .onChange(of: router.librarySearch) { _, _ in clearSelection() }
+        .onChange(of: router.libraryStatus) { _, _ in clearSelection() }
         .sheet(item: $editingMetadata) { paper in
             MetadataEditorSheet(paper: paper) { metadata in
                 try await papersStore.editMetadata(id: paper.id, metadata: metadata)
@@ -133,11 +156,68 @@ struct LibraryPage: View {
 
     // MARK: sidebar
 
+    private struct IndexRequest: Equatable { let ids: [String]; let version: Int }
+    private var domains: [(String, Int)] {
+        let tags = papersStore.papers.flatMap { Set($0.domainTags) }
+        return Dictionary(grouping: tags, by: { $0 }).map { ($0.key, $0.value.count) }
+            .sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
+    }
+
+    private func destination(_ name: String, _ icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 18).foregroundStyle(palette.accent)
+                if !sidebarCollapsed {
+                    Text(name).font(.system(size: 13, weight: active ? .semibold : .regular))
+                    Spacer()
+                }
+            }.padding(.horizontal, 11).frame(height: 34)
+                .background(active ? palette.accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(name).help(name).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var workspaceLinks: some View {
+        VStack(spacing: 2) {
+            destination("最近阅读", "clock", active: home) { router.go(.home) }
+            destination("论文库", "books.vertical", active: router.page == .library) { router.go(.library) }
+            destination("文献关系", "point.3.connected.trianglepath.dotted", active: exploring && router.relationMode != "experiments") { router.explore() }
+            destination("实验库", "flask", active: exploring && router.relationMode == "experiments") { router.explore(mode: "experiments") }
+            destination("方法索引", "square.stack.3d.up", active: false) { router.go(.methods) }
+        }
+    }
+
+    private var domainList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("领域分布").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(domains, id: \.0) { tag, count in
+                Button {
+                    clearSelection()
+                    router.libraryDomain = router.libraryDomain == tag ? "" : tag
+                    temporarilyExpanded = false
+                } label: {
+                    VStack(spacing: 5) {
+                        HStack {
+                            Text(tag).lineLimit(1)
+                            Spacer()
+                            Text("\(count)").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        GeometryReader { g in
+                            Capsule().fill(palette.accent.opacity(0.12))
+                            Capsule().fill(palette.accent.opacity(router.libraryDomain == tag ? 1 : 0.58))
+                                .frame(width: g.size.width * CGFloat(count) / CGFloat(max(1, papersStore.papers.count)))
+                        }.frame(height: 3)
+                    }.font(.system(size: 12)).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("筛选 \(tag) · \(count) 篇")
+            }
+        }.padding(12)
+    }
+
     private var sidebar: some View {
         VStack(spacing: 0) {
             HStack {
                 if !sidebarCollapsed {
-                    Text("项目分组")
+                    Text("研究空间")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.gray800)
                         .transition(.identity)
@@ -179,15 +259,21 @@ struct LibraryPage: View {
             if !sidebarCollapsed {
                 ScrollView {
                     VStack(spacing: 2) {
+                        workspaceLinks
+                        Divider().padding(9)
+                        HStack { Text("文献集").font(.caption.bold()).foregroundStyle(.secondary); Spacer() }.padding(.horizontal, 12)
                         allPapersRow
                         ForEach(projectsStore.projects) { project in
-                            projectRow(project)
+                            projectRow(project).padding(.leading, project.parentId == nil ? 0 : 14)
+                                .help(project.kind.label + " · " + project.name)
                         }
+                        if !exploring && !domains.isEmpty { Divider().padding(9); domainList }
                     }
                     .padding(8)
                 }
                 .transition(.identity)
             } else {
+                workspaceLinks
                 Spacer(minLength: 0)
             }
         }
@@ -236,52 +322,51 @@ struct LibraryPage: View {
     // MARK: main column
 
     private var mainColumn: some View {
-        VStack(spacing: 0) {
-            toolbar
-            HStack(spacing: 8) {
-                ToolbarButton(title: "上传论文", icon: Ic.upload, kind: .primary) {
-                    openUpload()
-                }
-                Text("\(papersStore.papers.count) 篇论文")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-                PillIconButton(title: "从 Zotero 导出导入", icon: "square.and.arrow.down") { showZoteroImport = true }
-                if containerWidth < 620 {
-                    PillIconButton(title: "处理任务", icon: "list.bullet.rectangle") { router.libraryManagement = .tasks }
-                    PillIconButton(title: "回收站", icon: Ic.trash) { router.libraryManagement = .trash }
-                    PillIconButton(title: "未引用文件", icon: "folder.badge.questionmark") { router.libraryManagement = .files }
-                } else {
-                ToolbarButton(title: "处理任务", icon: "list.bullet.rectangle") {
-                    router.libraryManagement = .tasks
-                }
-                ToolbarButton(title: "回收站", icon: Ic.trash) {
-                    router.libraryManagement = .trash
-                }
-                ToolbarButton(title: "未引用文件", icon: "folder.badge.questionmark") {
-                    router.libraryManagement = .files
-                }
-                }
+        @Bindable var state = router
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text(home ? "最近阅读" : projectName).font(.system(size: 23, weight: .bold)).lineLimit(1)
+                if home && papersStore.filter.projectId != nil { Text(projectName).foregroundStyle(.secondary).lineLimit(1) }
+                Spacer()
+                Button("导入 PDF", systemImage: "plus") { openUpload() }.keyboardShortcut("o").buttonStyle(.borderedProminent)
+                Menu {
+                    Button("从 Zotero 导入") { showZoteroImport = true }
+                    Button("批量选择") { selectionMode = true }
+                    Divider()
+                    Button("处理任务") { router.libraryManagement = .tasks }
+                    Button("回收站") { router.libraryManagement = .trash }
+                    Button("未引用文件") { router.libraryManagement = .files }
+                    Button("设置") { router.go(.settings) }
+                } label: { Image(systemName: "ellipsis.circle").font(.title2) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("导入与管理")
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            HStack {
+                ResearchSearch(text: $state.librarySearch, prompt: compactContent ? "搜索文献、分子或实验" : "搜索标题、作者、DOI、方法、分子或实验")
+                libraryPickers
+                if indexing { ProgressView().controlSize(.small) }
+            }
             if selectionMode || !selectedIds.isEmpty {
-                selectionBar
+                ScrollView(.horizontal) { selectionBar.fixedSize(horizontal: true, vertical: false) }
             }
-            contentArea.mask { ScrollTitleFade() }
-        }
-        .liquidPanel(elevated: true)
-    }
-
-    private var toolbarTitle: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("论文库").font(PageTitleSpec.font).foregroundStyle(palette.gray900)
-        }
-        .padding(.leading, PageTitleSpec.listInset)
-        .frame(width: 100, alignment: .leading)
+            HStack {
+                Text("\(visiblePapers.count) 篇").monospacedDigit()
+                if router.libraryStatus != "all" { Button("清除状态筛选") { router.libraryStatus = "all" }.buttonStyle(.link) }
+                if !router.libraryDomain.isEmpty {
+                    Button(router.libraryDomain, systemImage: "xmark.circle.fill") { router.libraryDomain = ""; clearSelection() }
+                        .buttonStyle(.link)
+                }
+                Spacer()
+                if !selectionMode { Button("多选") { selectionMode = true }.buttonStyle(.link) }
+            }.foregroundStyle(.secondary).font(.subheadline)
+            contentArea
+                .scrollPosition(id: home ? $state.recentPosition : $state.libraryPosition, anchor: .top)
+        }.padding(.horizontal, compactContent ? 8 : 18).trafficLightTopPadding(4)
     }
 
     private var libraryPickers: some View {
-        HStack(spacing: 6) {
-            PillIconMenu(title: "筛选论文状态", icon: Ic.listFilter, selection: $statusFilter, options: [
+        @Bindable var state = router
+        return HStack(spacing: 6) {
+            PillIconMenu(title: "筛选论文状态", icon: Ic.listFilter, selection: $state.libraryStatus, options: [
                 ("all", "全部状态"),
                 ("uploaded", "待解析"),
                 ("ready", "已就绪"),
@@ -291,27 +376,15 @@ struct LibraryPage: View {
                 ("reducing", "归纳中"),
                 ("parsing", "解析中"),
                 ("error", "出错"),
-            ], active: statusFilter != "all")
+            ], active: router.libraryStatus != "all")
 
-            PillIconMenu(title: "排序论文", icon: "arrow.up.arrow.down", selection: $sortMode, options: [
-                ("recent", "最近添加"),
+            if !home { PillIconMenu(title: "排序论文", icon: "arrow.up.arrow.down", selection: $state.librarySort, options: [
+                ("recent", "最近添加"), ("opened", "最近阅读"),
                 ("title", "标题排序"),
                 ("year", "年份排序"),
                 ("status", "状态排序"),
-            ], active: sortMode != "recent")
+            ], active: router.librarySort != "recent") }
         }
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: 8) {
-            toolbarTitle
-            Spacer(minLength: 0)
-            libraryPickers
-            PillSearchField(text: $searchQuery, prompt: "搜索论文标题...", onSubmit: handleSearch)
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, PageTitleSpec.toolbarTopInset).padding(.bottom, 8)
-        .frame(minHeight: 56)
     }
 
     private func openUpload() {
@@ -457,33 +530,84 @@ struct LibraryPage: View {
     }
 
     private var paperGrid: some View {
-        LazyVGrid(columns: paperColumns, spacing: 12) {
-            ForEach(visiblePapers) { paper in
-                PaperCard(
-                    paper: paper,
-                    statusLabel: services.pipeline.statusLabel(for: paper),
-                    projectName: projectsStore.projects.first { $0.id == paper.projectId }?.name ?? "",
-                    selected: selectedIds.contains(paper.id),
-                    selectionMode: selectionMode,
-                    renaming: renamingPaperId == paper.id,
-                    renameValue: renamingPaperId == paper.id ? renamingPaperTitle : "",
-                    saving: savingPaperTitle,
-                    onToggle: { toggleSelection(paper.id) },
-                    onStartRename: { editingMetadata = paper },
-                    onRenameChange: { renamingPaperTitle = $0 },
-                    onConfirmRename: { Task { await confirmRenamePaper() } },
-                    onCancelRename: { renamingPaperId = nil; renamingPaperTitle = "" },
-                    onRecognizeMetadata: { Task { await recognizeMetadata(ids: [paper.id]) } },
-                    onDelete: { paperPendingDelete = paper },
-                    onClick: {
-                        if selectionMode { toggleSelection(paper.id) }
-                        else { router.go(.reader(paperId: paper.id)) }
-                    },
-                    dragIds: selectedIds.contains(paper.id) ? Array(selectedIds) : [paper.id]
-                )
+        let list = visiblePapers
+        let spotlight = home && !selectionMode && router.librarySearch.isEmpty && router.libraryDomain.isEmpty && router.libraryStatus == "all" && (list.first?.lastOpenedAt != nil || list.first?.id == router.lastPaperId)
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            if spotlight, let first = list.first {
+                ReadingSpotlight(paper: first, compact: compactContent, index: index[first.id] ?? ReadingIndex())
+                    .id("resume-" + first.id)
+            }
+            ForEach(list.dropFirst(spotlight ? 1 : 0)) { paper in
+                let data = index[paper.id] ?? ReadingIndex()
+                let ids = selectedIds.contains(paper.id) ? Array(selectedIds) : [paper.id]
+                let open = {
+                    if selectionMode { toggleSelection(paper.id) }
+                    else { router.go(.reader(paperId: paper.id)) }
+                }
+                VStack(spacing: 0) {
+                    HStack(spacing: 14) {
+                        if selectionMode {
+                            Button { toggleSelection(paper.id) } label: {
+                                Image(systemName: selectedIds.contains(paper.id) ? "checkmark.circle.fill" : "circle")
+                            }.buttonStyle(.plain)
+                        }
+                        PaperRow(paper: paper, compact: compactContent, status: services.pipeline.statusLabel(for: paper),
+                                 projects: projectsStore.projects.filter { paper.collectionIds.contains($0.id) }.map(\.name))
+                            .accessibilityElement(children: .combine)
+                            .onTapGesture(perform: open)
+                            .accessibilityAddTraits(.isButton).accessibilityAction { open() }
+                            .workspaceDraggable(kind: .papers, ids: ids, title: paper.displayTitle, subtitle: paper.titleZh,
+                                                enabled: true, palette: palette, onClick: open)
+                        if !selectionMode { paperTools(paper, index: data) }
+                    }.padding(.horizontal, 8).padding(.vertical, 12)
+                        .background(selectedIds.contains(paper.id) ? palette.accentFaint : .clear, in: RoundedRectangle(cornerRadius: 10))
+                        .contextMenu { paperMenu(paper) }
+                    Divider()
+                }
+            }
+        }.scrollTargetLayout()
+    }
+
+    @ViewBuilder private func paperMenu(_ paper: PaperListItem) -> some View {
+        Button("阅读论文") { router.go(.reader(paperId: paper.id)) }
+        Button("分子结构") { router.openPaper(paper.id, in: .molecules) }
+        Button("实验记录") { router.openPaper(paper.id, in: .experiments) }
+        Button("查看关联文献") { router.explore(paper.id) }
+        Divider()
+        Button(selectedIds.contains(paper.id) ? "取消选择" : "多选") { toggleSelection(paper.id) }
+        Menu("加入文献集") {
+            ForEach(projectsStore.projects) { project in
+                Button(project.name) { Task { await addToCollection(ids: [paper.id], projectId: project.id) } }
+                    .disabled(paper.collectionIds.contains(project.id))
             }
         }
-        .frame(maxWidth: .infinity)
+        Button("编辑条目") { editingMetadata = paper }
+        Button("识别元数据") { Task { await recognizeMetadata(ids: [paper.id]) } }
+            .disabled(!["parsed", "ready"].contains(paper.status))
+        Button("移到回收站", role: .destructive) { paperPendingDelete = paper }
+    }
+
+    private func paperTools(_ paper: PaperListItem, index: ReadingIndex) -> some View {
+        VStack(alignment: .trailing, spacing: 9) {
+            HStack(spacing: 12) {
+                Button { router.explore(paper.id) } label: { Image(systemName: "point.3.connected.trianglepath.dotted") }
+                    .buttonStyle(.plain).help("查看关联文献")
+                Menu { paperMenu(paper) } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("论文操作")
+            }.foregroundStyle(.secondary)
+            resultLink(index.molecules, tab: .molecules, paper: paper)
+            resultLink(index.experiments, tab: .experiments, paper: paper)
+        }.fixedSize()
+    }
+
+    @ViewBuilder private func resultLink(_ entries: [ReadingIndex.Entry], tab: Router.Inspector, paper: PaperListItem) -> some View {
+        if let first = entries.first {
+            Button(tab == .molecules ? "\(entries.count) 个分子" : "\(entries.count) 条实验") {
+                let terms = router.librarySearch.split(whereSeparator: \.isWhitespace)
+                let match = entries.first { value in terms.contains { value.text.localizedStandardContains(String($0)) } } ?? first
+                router.openPaper(paper.id, in: tab, document: match.document, item: match.id)
+            }.font(.system(size: 12, weight: .medium)).buttonStyle(.link)
+        }
     }
 
     // MARK: actions
@@ -509,19 +633,17 @@ struct LibraryPage: View {
     }
 
     private func filterByProject(_ projectId: String?) {
+        clearSelection()
+        router.libraryDomain = ""
+        router.comparison = []; router.comparing = false
+        router.libraryPosition = nil; router.recentPosition = nil
+        router.relationFocus = nil
+        router.relationSearch = ""
         var f = papersStore.filter
         f.projectId = projectId
         papersStore.setFilter(f)
         Task { await papersStore.fetch() }
         withAnimation(.easeInOut(duration: 0.18)) { temporarilyExpanded = false }
-    }
-
-    private func handleSearch() {
-        var f = papersStore.filter
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        f.q = query.isEmpty ? nil : query
-        papersStore.setFilter(f)
-        Task { await papersStore.fetch() }
     }
 
     private func createProject() async {
@@ -557,17 +679,6 @@ struct LibraryPage: View {
             filterByProject(nil)
         }
         projectPendingDelete = nil
-    }
-
-    private func confirmRenamePaper() async {
-        let title = renamingPaperTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = renamingPaperId, !title.isEmpty, !savingPaperTitle else { return }
-        savingPaperTitle = true
-        defer { savingPaperTitle = false }
-        do { try await papersStore.renamePaper(id: id, title: title) }
-        catch { actionError = ApiFailure.wrap(error).localizedDescription; return }
-        renamingPaperId = nil
-        renamingPaperTitle = ""
     }
 
     private func recognizeMetadata(ids: [String]) async {
@@ -762,137 +873,30 @@ struct LibraryPage: View {
     }
 }
 
-// MARK: - Paper card
-
-struct PaperCard: View {
+private struct PaperRow: View {
     @Environment(\.palette) private var palette
-
     let paper: PaperListItem
-    let statusLabel: String
-    let projectName: String
-    let selected: Bool
-    let selectionMode: Bool
-    let renaming: Bool
-    let renameValue: String
-    let saving: Bool
-    let onToggle: () -> Void
-    let onStartRename: () -> Void
-    let onRenameChange: (String) -> Void
-    let onConfirmRename: () -> Void
-    let onCancelRename: () -> Void
-    let onRecognizeMetadata: () -> Void
-    let onDelete: () -> Void
-    let onClick: () -> Void
-
+    let compact: Bool
+    let status: String
+    let projects: [String]
     @State private var hovered = false
-
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 9) {
-                if renaming {
-                    renameField
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(paper.displayTitle)
-                            .font(.system(size: 16.5, weight: .medium))
-                            .foregroundStyle(palette.gray800)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if !paper.titleZh.isEmpty && paper.titleZh != paper.title {
-                            Text(paper.titleZh)
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(palette.gray500)
-                                .padding(.top, 5)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 16) {
+            if !compact { PaperCover(id: paper.id, width: 52) }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(paper.displayTitle).font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                    .foregroundStyle(hovered ? palette.accent : palette.gray900)
+                if !paper.titleZh.isEmpty && paper.displayTitle != paper.titleZh {
+                    Text(paper.titleZh).foregroundStyle(.secondary).lineLimit(1)
                 }
-
-
-            }
-
-            HStack(spacing: 8) {
-                if let firstAuthor = paper.authors.first {
-                    Text("\(firstAuthor)\(paper.authors.count > 1 ? " 等" : "")")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.gray500)
-                        .lineLimit(1)
-                }
-                if let year = paper.year {
-                    Text(String(year)).font(.system(size: 12)).foregroundStyle(palette.gray500)
-                }
-                if !projectName.isEmpty {
-                    Text(projectName)
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.gray500)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .liquidInset(cornerRadius: ControlSpec.radius)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, paper.authors.isEmpty && paper.year == nil && projectName.isEmpty ? 0 : 13)
-
-            Spacer(minLength: 11)
-            HStack(alignment: .bottom, spacing: 12) {
-                if !paper.domainTags.isEmpty {
-                    FlowChips {
-                        ForEach(paper.domainTags.prefix(3), id: \.self) { tag in
-                            Text(tag)
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.accent)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 4)
-                                .liquidInset(cornerRadius: CornerRadius.chip, tint: palette.accentFaint)
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    StatusDot(status: paper.statusEnum)
-                    Text(statusLabel)
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(palette.gray500)
-                .fixedSize()
-                .padding(.vertical, 4)
-            }
-        }
-        .frame(minHeight: 108, alignment: .topLeading)
-        .padding(17)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidPanel(tint: renaming || selected ? palette.accentFaint : nil)
-        .overlay(RoundedRectangle(cornerRadius: CornerRadius.card, style: .continuous)
-            .stroke(renaming || selected ? palette.accent.opacity(0.6) : (hovered ? palette.gray300 : Color.clear)))
-        .clipShape(RoundedRectangle(cornerRadius: CornerRadius.card, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: CornerRadius.card, style: .continuous))
-        .onHover { hovered = $0 }
-        .onTapGesture {
-            if !renaming { onClick() }
-        }
-        .accessibilityAddTraits(renaming ? [] : .isButton)
-        .accessibilityAction { if !renaming { onClick() } }
-        #if os(macOS)
-        .workspaceDraggable(kind: .papers, ids: dragIds, title: paper.displayTitle, subtitle: paper.titleZh,
-                            enabled: !renaming, palette: palette, onClick: onClick)
-        #endif
-        .contextMenu {
-            Button(selected ? "取消选择" : "多选", systemImage: selected ? Ic.checkSquare : Ic.square, action: onToggle)
-                .disabled(renaming)
-            Button("编辑条目", systemImage: Ic.pencil, action: onStartRename).disabled(renaming)
-            Button("识别元数据", systemImage: Ic.refresh, action: onRecognizeMetadata)
-                .disabled(renaming || !["parsed", "ready"].contains(paper.status))
-            Button("删除条目", systemImage: Ic.trash, role: .destructive, action: onDelete).disabled(renaming)
-        }
-    }
-
-    /// Dragging a selected card drags the whole selection; otherwise just this card.
-    var dragIds: [String] = []
-
-    private var renameField: some View {
-        WorkspaceItemEditor(name: Binding(get: { renameValue }, set: onRenameChange),
-                            namePrompt: "论文标题", busy: saving, nameFontWeight: .medium,
-                            onSave: onConfirmRename, onCancel: onCancelRename)
-            .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    if !projects.isEmpty { Text(projects.joined(separator: " · ")).foregroundStyle(palette.accent) }
+                    if !paper.byline.isEmpty { Text(paper.byline) }
+                    if !compact { Text(paper.domainTags.prefix(2).joined(separator: " · ")) }
+                    if paper.statusEnum != .ready { StatusDot(status: paper.statusEnum); Text(status) }
+                    else if paper.readingProgress > 0 { Text("已读 \(Int(paper.readingProgress.rounded()))%") }
+                }.font(.system(size: 11.5)).lineLimit(1).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.contentShape(Rectangle()).onHover { hovered = $0 }.help(paper.displayTitle)
     }
 }

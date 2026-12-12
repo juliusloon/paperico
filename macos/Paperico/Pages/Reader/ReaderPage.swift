@@ -16,6 +16,9 @@ struct ReaderPage: View {
     @State private var leftWidth: CGFloat = LocalPrefs.leftWidth > 0 ? LocalPrefs.leftWidth : 250
     @State private var rightWidth: CGFloat = LocalPrefs.rightWidth > 0 ? LocalPrefs.rightWidth : 370
     @State private var presentsHiddenPanels = false
+    @State private var original: ChemicalSourcePreview?
+    @State private var hideInspector = false
+    @State private var tab: Router.Inspector = .overview
 
     private var paperStatus: PaperStatus? { readerStore.paper?.paper.statusEnum }
 
@@ -26,7 +29,7 @@ struct ReaderPage: View {
                     ProgressView().controlSize(.regular)
                     Text("正在打开论文工作台…")
                 }
-            } else if readerStore.paper == nil {
+            } else if readerStore.paper == nil || (readerStore.paper?.paper.id != paperId && !readerStore.error.isEmpty) {
                 readerState {
                     Image.ic(Ic.alertCircle).font(.system(size: 26))
                     Text(readerStore.error.isEmpty ? "没有找到这篇论文" : readerStore.error)
@@ -40,43 +43,24 @@ struct ReaderPage: View {
                     }
                 }
             } else {
-                desktopReader
+                if readerStore.paper?.paper.id == paperId { desktopReader }
+                else { ProgressView() }
             }
         }
         .background(Color.clear)
         .environment(\.trafficLightClearance, 0)
-        .overlay(alignment: .topLeading) {
-            if let origin = router.citationReturnPaperId, origin != paperId {
-                Button("返回来源对话", systemImage: "arrow.backward") {
-                    router.citationReturnPaperId = nil
-                    router.go(.reader(paperId: origin))
-                }.buttonStyle(.bordered).padding(12)
-            }
-        }
-        .overlay(alignment: .bottomLeading) {
-            WorkspaceNav(currentPaperId: paperId, includesDirectory: true,
-                         surfaceScheme: colorScheme)
-                .padding(14)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            GlassGroup(spacing: 8) {
-                if !floatingPanelsFit(containerWidth), !presentsHiddenPanels {
-                    PillIconButton(title: "打开论文信息与对话", icon: Ic.messagesSquare) {
-                        presentsHiddenPanels = true
-                    }
-                    .transition(.opacity)
-                }
-            }
-            .padding(14)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: floatingPanelsFit(containerWidth))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: presentsHiddenPanels)
+        .onAppear {
+            tab = router.inspector.tab
+            if tab != .overview { presentsHiddenPanels = !floatingPanelsFit(containerWidth) }
         }
         .task(id: paperId) { await bootstrap() }
         .task(id: "\(paperId):\(services.pipeline.isProcessing(paperId))") { await pollLoop() }
         .task { await perfLoop() }
         .onChange(of: readerStore.attachedContext.count) { oldValue, newValue in
             guard newValue > oldValue else { return }
-            if !floatingPanelsFit(containerWidth) { presentsHiddenPanels = true }
+            tab = .chat
+            hideInspector = false
+            presentsHiddenPanels = !floatingPanelsFit(containerWidth)
         }
     }
 
@@ -145,12 +129,26 @@ struct ReaderPage: View {
 
     private var desktopReader: some View {
         GeometryReader { shell in
-            let visible = floatingPanelsFit(shell.size.width)
+            let visible = floatingPanelsFit(shell.size.width) && !hideInspector
             // The overlay can use the window's available width; its 12pt outer
             // margins still leave room to dismiss without squeezing the chat.
             let drawerWidth = visible ? rightWidth : min(rightWidth, max(0, shell.size.width - 24))
             ZStack(alignment: .trailing) {
-                ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth)
+                ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth,
+                            inspectorVisible: visible, openInspector: { destination in
+                        tab = destination
+                        hideInspector = false
+                        presentsHiddenPanels = !floatingPanelsFit(shell.size.width)
+                    })
+                    .environment(\.containerWidth, shell.size.width - (visible ? rightWidth + 24 : 0))
+                    .disabled(original != nil)
+                    .accessibilityHidden(original != nil)
+                    .overlay {
+                        if let original {
+                            SourceComparison(selection: original) { self.original = nil }
+                                .id(original.id)
+                        }
+                    }
                     .padding(.trailing, visible ? rightWidth + 24 : 0)
                     .accessibilityHidden(presentsHiddenPanels && !visible)
                 if !visible, presentsHiddenPanels {
@@ -159,7 +157,14 @@ struct ReaderPage: View {
                         .transition(.opacity)
                 }
                 // Keep the card and chat state mounted when switching between inline and drawer presentation.
-                RightPanel()
+                RightPanel(tab: $tab, close: {
+                    if visible { hideInspector = true }
+                    presentsHiddenPanels = false
+                }, revealEvidence: { original = nil; presentsHiddenPanels = false },
+                showSource: { value in
+                    original = value
+                    presentsHiddenPanels = false
+                })
                     .environment(\.drawerSurface, !visible && presentsHiddenPanels)
                     .frame(width: drawerWidth)
                     .padding(.trailing, 12)
@@ -182,15 +187,19 @@ struct ReaderPage: View {
             .onChange(of: visible) { _, inline in
                 if inline { presentsHiddenPanels = false }
             }
-            .onExitCommand { presentsHiddenPanels = false }
+            .onChange(of: tab) { _, _ in original = nil }
+            .onChange(of: readerStore.pendingScrollTarget) { _, target in if target != nil { original = nil } }
+            .onExitCommand {
+                if presentsHiddenPanels { presentsHiddenPanels = false }
+                else { original = nil }
+            }
         }
     }
 
     private func floatingPanelsFit(_ width: CGFloat) -> Bool {
         // Both document modes use the same shell breakpoint, so switching to
         // PDF never moves the toolbar by suddenly inserting the right cards.
-        let outline = !readerStore.leftPanelCollapsed && width >= LayoutBreakpoint.reader ? leftWidth : 0
-        return width >= max(LayoutBreakpoint.reader, outline + 500 + rightWidth + 24)
+        return width >= 480 + rightWidth + 24
     }
 
     private func resizeHandle(shellWidth: CGFloat) -> some View {
@@ -199,8 +208,7 @@ struct ReaderPage: View {
             if dragStartRightWidth == nil { dragStartRightWidth = rightWidth }
             let candidate = base - translation
             let clamped = min(520, max(310, candidate))
-            let outline = !readerStore.leftPanelCollapsed && shellWidth >= LayoutBreakpoint.reader ? leftWidth : 0
-            let limit = shellWidth - outline - 500 - 24
+            let limit = shellWidth - 480 - 24
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {

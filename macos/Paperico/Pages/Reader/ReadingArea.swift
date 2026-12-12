@@ -15,6 +15,11 @@ struct ReadingArea: View {
 
     var toolsObscured = false
     @Binding var leftWidth: CGFloat
+    var inspectorVisible: Bool
+    let openInspector: (Router.Inspector) -> Void
+    @Environment(Router.self) private var router
+    @Environment(AppStore.self) private var appStore
+    @State private var outlinePresented = false
 
     @State private var viewModeOverride: ReaderViewMode?
     @State private var pdfVisited = false
@@ -62,7 +67,7 @@ struct ReadingArea: View {
     var body: some View {
         ZStack(alignment: .top) {
             if viewMode == .text {
-                textReadingScroll
+                textReadingScroll.padding(.top, 64)
                     .opacity(viewMode == .text ? 1 : 0)
             }
             if pdfVisited, !paperId.isEmpty {
@@ -77,6 +82,7 @@ struct ReadingArea: View {
                         ))
                     }
                 )
+                .padding(.top, 64)
                 .opacity(viewMode == .pdf ? 1 : 0)
                 .allowsHitTesting(viewMode == .pdf)
             }
@@ -97,8 +103,8 @@ struct ReadingArea: View {
                         .transition(.opacity)
                 }
             }
-            .padding(.top, 14)
-            .padding(.trailing, 18)
+            .padding(.top, 13)
+            .padding(.leading, 80).padding(.trailing, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .zIndex(2)
             .allowsHitTesting(true)
@@ -161,70 +167,82 @@ struct ReadingArea: View {
     // MARK: floating tools
 
     private var floatingTools: some View {
-        GlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                PillIconButton(title: viewMode == .text ? "查看原始 PDF" : "返回文本精读",
-                               icon: viewMode == .text ? Ic.fileText : Ic.fileType,
-                               active: viewMode == .pdf) { toggleViewMode() }
-                    .accessibilityValue(viewMode == .pdf ? "原始 PDF" : "文本精读")
-                    .accessibilityAddTraits(viewMode == .pdf ? .isSelected : [])
-                PillIconButton(title: viewMode == .pdf ? "PDF 模式不提供译文切换" : "切换原文与双语",
-                               icon: readerStore.bilingualMode == .original ? Ic.pilcrow : Ic.languages,
-                               active: viewMode == .text && readerStore.bilingualMode != .original) {
-                    readerStore.setBilingualMode(readerStore.bilingualMode == .original ? .bilingual : .original)
+        HStack(spacing: 10) {
+            Button {
+                if let origin = router.citationReturnPaperId, origin != paperId {
+                    router.citationReturnPaperId = nil
+                    router.openPaper(origin, in: .chat)
+                } else { router.go(router.returnPage) }
+            } label: { Image(systemName: "chevron.backward").frame(width: 30, height: 32) }
+                .buttonStyle(.plain).help("返回上一个视图").keyboardShortcut("[")
+            Button { outlinePresented.toggle() } label: {
+                Image(systemName: "list.bullet.indent").frame(width: 22, height: 32)
+            }.buttonStyle(.plain).help("论文逻辑链目录")
+                .popover(isPresented: $outlinePresented, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("论文逻辑链").font(.headline)
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 6) {
+                                ForEach(readerStore.outlineEntries) { item in
+                                    Button {
+                                        readerStore.scrollToBlock(item.blockId, centered: true)
+                                        outlinePresented = false
+                                    } label: {
+                                        Text(item.title).lineLimit(3).multilineTextAlignment(.leading)
+                                            .fontWeight(item.heading ? .semibold : .regular)
+                                            .padding(.leading, CGFloat(max(0, item.level - 1)) * 9)
+                                            .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(readerStore.activeBlockId == item.blockId ? palette.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 7))
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }.padding(14).frame(width: 320, height: 420)
                 }
-                .disabled(viewMode == .pdf)
-                .accessibilityValue(viewMode == .pdf ? "不可用" : (readerStore.bilingualMode == .original ? "原文" : (readerStore.bilingualMode == .bilingual ? "双语" : "译文")))
-                .accessibilityAddTraits(viewMode == .text && readerStore.bilingualMode != .original ? .isSelected : [])
-                Button { confirmRetranslate = true } label: {
-                    Group {
-                        if retranslateActive { SpinnerIcon(size: ControlSpec.iconSize) }
-                        else { Image.ic(Ic.refresh).font(.system(size: ControlSpec.iconSize, weight: .medium)) }
-                    }
-                    .foregroundStyle(retranslateActive ? palette.accent : palette.gray600)
-                    .frame(width: ControlSpec.height, height: ControlSpec.height)
-                }
-                .buttonStyle(.plain)
-                .liquidTool(cornerRadius: ControlSpec.radius, tint: retranslateActive ? palette.accentFaint : nil)
-                .disabled(paper == nil || blocks.isEmpty || paperProcessing || retranslateBusy)
-                .help("重新翻译").accessibilityLabel("重新翻译")
-                .accessibilityValue(retranslateActive ? "正在翻译" : "")
-                HStack(spacing: 7) {
-                    ZStack {
-                        Circle().stroke(palette.gray300, lineWidth: 2)
-                        Circle().trim(from: 0, to: activeProgress / 100)
-                            .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }.frame(width: ControlSpec.iconSize, height: ControlSpec.iconSize)
-                    Text(viewMode == .pdf ? String(format: "%.1f%%", activeProgress) : "\(Int(activeProgress.rounded()))%")
-                        .font(.system(size: 12, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.gray700)
-                }
-                .frame(width: 84, height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
-                .help("阅读进度")
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("阅读进度")
-                .accessibilityValue("\(Int(activeProgress.rounded()))%")
-                HStack(spacing: 0) {
-                    scaleButton(icon: "minus", help: "缩小") { changeReadingScale(-1) }
-                    Text(viewMode == .pdf ? "\(Int((pdfZoom * 100).rounded()))%" : "\(Int(readerStore.fontSize))")
-                        .font(.system(size: 12, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.gray700).frame(width: 48)
-                    scaleButton(icon: "plus", help: "放大") { changeReadingScale(1) }
-                }.frame(width: 112, height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
+            if containerWidth > 610 {
+                Text(paper?.displayTitle ?? "").font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).help(paper?.displayTitle ?? "")
             }
-        }
-    }
-
-    private func scaleButton(icon: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: ControlSpec.compactIconSize, weight: .medium))
-                .foregroundStyle(palette.gray600)
-                .frame(width: ControlSpec.compactHeight, height: ControlSpec.height)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).help(help).accessibilityLabel(help)
+            Spacer(minLength: 0)
+            if containerWidth > 730 { Text("\(Int(activeProgress.rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            Picker("阅读模式", selection: Binding(get: {
+                viewMode == .pdf ? "pdf" : readerStore.bilingualMode.rawValue
+            }, set: { value in
+                if (value == "pdf") != (viewMode == .pdf) { toggleViewMode() }
+                if let mode = BilingualMode(rawValue: value) { readerStore.setBilingualMode(mode) }
+            })) {
+                Text("原文").tag("original")
+                Text("双语").tag("bilingual")
+                Text("译文").tag("translation")
+                Text("PDF").tag("pdf")
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 194)
+            Menu {
+                Text("进度 \(Int(activeProgress.rounded()))%")
+                Button("放大") { changeReadingScale(1) }.keyboardShortcut("+")
+                Button("缩小") { changeReadingScale(-1) }.keyboardShortcut("-")
+                if !isCompact && viewMode == .text {
+                    Button(readerStore.leftPanelCollapsed ? "显示页边逻辑链" : "隐藏页边逻辑链") { readerStore.toggleLeftPanel() }
+                }
+                Divider()
+                Button(palette.dark ? "切换亮色" : "切换暗色") { appStore.setTheme(palette.dark ? "light" : "dark") }
+                Button("论文库") { router.go(.library) }
+                Button("查看关联文献") { router.explore(paperId) }
+                Button("重新翻译…") { confirmRetranslate = true }
+                    .disabled(paper == nil || blocks.isEmpty || paperProcessing || retranslateBusy)
+            } label: {
+                Image(systemName: "textformat.size").frame(width: 29, height: 30)
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("字号、逻辑链与论文操作")
+            if !inspectorVisible {
+                Menu {
+                    ForEach(Router.Inspector.allCases, id: \.self) { option in
+                        Button(option.rawValue) { openInspector(option) }
+                    }
+                } label: {
+                    Image(systemName: "sidebar.right").frame(width: 28, height: 30)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("概览、分子、实验与问答")
+            }
+        }.padding(.horizontal, 10).frame(height: 40).liquidTool(cornerRadius: 20)
     }
 
     private func retryBanner(icon: String?, spinner: Bool, text: String, color: Color) -> some View {

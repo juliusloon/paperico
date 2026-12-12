@@ -23,7 +23,11 @@ struct ChemistryConfirmationSheet: View {
         VStack(alignment: .leading, spacing: SheetSpec.spacing) {
             Text("确认化学解析范围").font(SheetSpec.titleFont)
             Text(source.originalFileName).font(SheetSpec.bodyFont).foregroundStyle(palette.gray600)
-            ForEach(recommendation.reasons, id: \.self) { Text($0).font(SheetSpec.bodyFont) }
+            DisclosureGroup("模型建议与依据") {
+                ScrollView {
+                    ForEach(recommendation.reasons, id: \.self) { Text($0).font(SheetSpec.bodyFont) }
+                }.frame(maxHeight: 90)
+            }
             HStack {
                 TextField("页码，例如 3,8-9；留空选择全部", text: $pageText)
                     .textFieldStyle(.plain).padding(12).liquidInset(cornerRadius: 14)
@@ -33,7 +37,7 @@ struct ChemistryConfirmationSheet: View {
             if let scope {
                 Text("将上传 \(scope.originalPages.count) 页 · \(scope.serviceOrigin)")
                     .font(SheetSpec.bodyFont).foregroundStyle(palette.gray700)
-                Text("原文页码 \(scope.originalPages.map { String($0 + 1) }.joined(separator: ", "))")
+                Text("原文页码 \(scope.originalPages.map { String($0 + 1) }.joined(separator: ", "))").lineLimit(2)
                     .font(SheetSpec.captionFont).foregroundStyle(palette.gray500)
             }
             ScrollView(.horizontal) {
@@ -48,6 +52,8 @@ struct ChemistryConfirmationSheet: View {
                     }
                 }
             }.frame(height: 192)
+            if preparedText != pageText { Text("范围已更改，更新预览后才能提交。").font(.caption).foregroundStyle(.secondary) }
+            else if let scope, scope.originalPages.count > thumbnails.count { Text("仅预览前 \(thumbnails.count) 页，共上传 \(scope.originalPages.count) 页。").font(.caption) }
             Toggle("完成后整理反应与实验", isOn: $enrich)
             Text("实验整理使用当前配置的 \(settings.llmProfile.model) 模型，每份文档最多10批。化学额度按服务实际处理页数计算。")
                 .font(SheetSpec.captionFont).foregroundStyle(palette.gray500)

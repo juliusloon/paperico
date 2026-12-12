@@ -117,9 +117,16 @@ final class ChemistryWorkflowTests: XCTestCase {
             XCTFail("Invented associations must not be published")
         } catch {}
         try await library.setExperimentMolecules(paperId: paper.id, documentId: doc.id, experimentId: "e1", moleculeIds: ["m"])
+        let search = try await library.readingIndex(paper.id)
+        XCTAssertEqual(search.molecules.first?.document, doc.id)
+        XCTAssertTrue(search.matches(paper, query: "a.pdf A1 linked"))
+        XCTAssertFalse(search.matches(paper, query: "a.pdf unlisted"))
         revision.id = "r2"; revision.molecules = []; revision.evidence = []
         try await library.saveChemistryRevision(revision, rawData: Data("{}".utf8), paperId: paper.id)
         let analysis = try await library.experimentAnalysis(paperId: paper.id, documentId: doc.id)
+        let updatedSearch = try await library.readingIndex(paper.id)
+        XCTAssertFalse(updatedSearch.matches(paper, query: "CCO"))
+        XCTAssertTrue(updatedSearch.matches(paper, query: "linked"))
         XCTAssertEqual(analysis?.experiments.first { $0.id == "e1" }?.reviewState, .stale)
         XCTAssertEqual(analysis?.experiments.first { $0.id == "e2" }?.reviewState, .accepted)
     }
@@ -147,6 +154,9 @@ final class ChemistryWorkflowTests: XCTestCase {
         let a = try await library.importPDF(fileData: Data("%PDF-1.7 a".utf8), fileName: "a.pdf", projectId: nil)
         let b = try await library.importPDF(fileData: Data("%PDF-1.7 b".utf8), fileName: "b.pdf", projectId: nil)
         let relation = LiteratureRelation(id: "edge", fromPaperId: a.id, toPaperId: b.id, kind: .upstream, explanation: "fixture", fromBlockIds: [], toBlockIds: [], inferred: true, reviewState: .rejected)
+        XCTAssertEqual(relation.counterpart(of: a.id), b.id)
+        XCTAssertEqual(relation.counterpart(of: b.id), a.id)
+        XCTAssertNil(relation.counterpart(of: "another"))
         try await library.saveLiteratureRelations([relation])
         let reopened = PaperLibrary(root: root); try await reopened.load()
         let loaded = try await reopened.literatureRelations()

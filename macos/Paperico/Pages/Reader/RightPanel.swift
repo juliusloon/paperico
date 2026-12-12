@@ -1,41 +1,46 @@
 import SwiftUI
 
+/// Keep the document and conversation mounted while inspecting evidence.
 struct RightPanel: View {
-    @Environment(ReaderStore.self) private var readerStore
-    @State private var stackHeight: CGFloat = 0
-    @State private var topHeight: CGFloat?
-    @State private var dragStartTopHeight: CGFloat?
-    @State private var informationTab = "paper"
-    private let splitterSize: CGFloat = 10
-    private var resolvedTop: CGFloat {
-        let maximum = max(100, stackHeight - 250 - splitterSize)
-        return min(max(topHeight ?? stackHeight * 0.36, 100), maximum)
-    }
+    @Environment(ReaderStore.self) private var reader
+    @Binding var tab: Router.Inspector
+    let close: () -> Void
+    let revealEvidence: () -> Void
+    let showSource: (ChemicalSourcePreview) -> Void
+    @State private var chatVisited = false
+    @State private var chemistryVisited = false
+
     var body: some View {
-        GeometryReader { geometry in
-            GlassGroup(spacing: 4) {
-            VStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    SlidingChoice(selection: $informationTab, options: [("paper", "论文"), ("chemistry", "化学")])
-                        .padding(10)
-                    if informationTab == "chemistry" { ChemistryPanel() }
-                    else { MetaCard() }
-                }.frame(height: resolvedTop).liquidPanel()
-                ReaderDivider(axis: .vertical, label: "调整信息与对话卡片高度") { translation in
-                    if dragStartTopHeight == nil { dragStartTopHeight = resolvedTop }
-                    var transaction = Transaction(); transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        topHeight = min(max((dragStartTopHeight ?? resolvedTop) + translation, 100), max(100, stackHeight - 260))
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Picker("阅读工具", selection: $tab) {
+                    ForEach(Router.Inspector.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
                     }
-                } onEnd: { dragStartTopHeight = nil }
-                .frame(height: splitterSize)
-                ChatPanel(paperId: readerStore.paper?.paper.id ?? "")
-                    .frame(maxHeight: .infinity).liquidPanel()
-            }
-            }
-            .environment(\.floatingSurface, true)
-            .onAppear { stackHeight = geometry.size.height }
-            .onChange(of: geometry.size.height) { _, height in stackHeight = height }
+                }.pickerStyle(.segmented).labelsHidden()
+                Button(action: close) { Image(systemName: "sidebar.right").frame(width: 24, height: 26) }
+                    .buttonStyle(.plain).help("收起阅读工具")
+            }.padding(13)
+            Divider()
+            ZStack {
+                if tab == .overview { MetaCard() }
+                if chemistryVisited || isChemistry {
+                    ChemistryPanel(tab: $tab, revealEvidence: revealEvidence, showSource: showSource)
+                        .opacity(isChemistry ? 1 : 0).disabled(!isChemistry)
+                        .allowsHitTesting(isChemistry).accessibilityHidden(!isChemistry)
+                }
+                if chatVisited || tab == .chat {
+                    ChatPanel(paperId: reader.paper?.paper.id ?? "")
+                        .opacity(tab == .chat ? 1 : 0).disabled(tab != .chat)
+                        .allowsHitTesting(tab == .chat).accessibilityHidden(tab != .chat)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .liquidPanel().environment(\.floatingSurface, true)
+        .onChange(of: tab, initial: true) { _, value in
+            if value == .chat { chatVisited = true }
+            if isChemistry { chemistryVisited = true }
         }
     }
+    private var isChemistry: Bool { tab == .molecules || tab == .experiments }
 }
