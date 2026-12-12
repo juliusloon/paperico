@@ -35,10 +35,11 @@ struct PapericoApp: App {
             WorkspaceSettingsCommands(router: appModel.router)
             ReaderAnnotationCommands()
             CommandMenu("工作台") {
-                Button("首页") { appModel.router.go(.home) }.keyboardShortcut("1")
+                Button("最近阅读") { appModel.router.go(.home) }.keyboardShortcut("1")
                 Button("论文库") { appModel.router.go(.library) }.keyboardShortcut("2")
                 Button("方法索引") { appModel.router.go(.methods) }.keyboardShortcut("3")
                 Button("文献关系") { appModel.router.go(.relations) }.keyboardShortcut("4")
+                Button("实验库") { appModel.router.go(.experiments) }.keyboardShortcut("5")
             }
         }
         #endif

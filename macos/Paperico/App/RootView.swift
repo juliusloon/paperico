@@ -93,7 +93,7 @@ struct RootView: View {
 
     @ViewBuilder private var routedPage: some View {
         switch router.page {
-        case .home, .library, .relations: LibraryPage()
+        case .home, .library, .relations, .experiments: LibraryPage()
         case .methods: MethodsPage()
         case .settings: SettingsPage()
         case .reader(let paperId): ReaderPage(paperId: paperId)

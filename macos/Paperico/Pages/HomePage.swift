@@ -100,6 +100,7 @@ struct ReadingSpotlight: View {
 struct ResearchSearch: View {
     @Binding var text: String
     var prompt: String
+    var glass = false
     @FocusState private var focused: Bool
     var body: some View {
         HStack(spacing: 7) {
@@ -112,7 +113,10 @@ struct ResearchSearch: View {
                     .buttonStyle(.plain).help("清除搜索")
             }
         }.padding(.horizontal, 11).frame(height: 32)
-            .background(.quaternary.opacity(0.65), in: Capsule())
+            .background {
+                if glass { GlassSurface(shape: Capsule(), interactive: true) }
+                else { Capsule().fill(.quaternary.opacity(0.65)) }
+            }
             .overlay(Capsule().stroke(focused ? Color.accentColor : Color.clear, lineWidth: 1.5))
     }
 }

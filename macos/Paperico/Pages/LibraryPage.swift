@@ -17,7 +17,7 @@ struct LibraryPage: View {
     @State private var index: [String: ReadingIndex] = [:]
     @State private var indexing = false
     private var home: Bool { router.page == .home }
-    private var exploring: Bool { router.page == .relations }
+    private var exploring: Bool { router.page == .relations || router.page == .experiments }
     private var compactContent: Bool { containerWidth < 850 }
     private var projectName: String {
         projectsStore.projects.first { $0.id == papersStore.filter.projectId }?.name ?? "全部论文"
@@ -163,30 +163,6 @@ struct LibraryPage: View {
             .sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
     }
 
-    private func destination(_ name: String, _ icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).frame(width: 18).foregroundStyle(palette.accent)
-                if !sidebarCollapsed {
-                    Text(name).font(.system(size: 13, weight: active ? .semibold : .regular))
-                    Spacer()
-                }
-            }.padding(.horizontal, 11).frame(height: 34)
-                .background(active ? palette.accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(name).help(name).accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    private var workspaceLinks: some View {
-        VStack(spacing: 2) {
-            destination("最近阅读", "clock", active: home) { router.go(.home) }
-            destination("论文库", "books.vertical", active: router.page == .library) { router.go(.library) }
-            destination("文献关系", "point.3.connected.trianglepath.dotted", active: exploring && router.relationMode != "experiments") { router.explore() }
-            destination("实验库", "flask", active: exploring && router.relationMode == "experiments") { router.explore(mode: "experiments") }
-            destination("方法索引", "square.stack.3d.up", active: false) { router.go(.methods) }
-        }
-    }
-
     private var domainList: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("领域分布").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -217,7 +193,7 @@ struct LibraryPage: View {
         VStack(spacing: 0) {
             HStack {
                 if !sidebarCollapsed {
-                    Text("研究空间")
+                    Text("文献集")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.gray800)
                         .transition(.identity)
@@ -259,9 +235,6 @@ struct LibraryPage: View {
             if !sidebarCollapsed {
                 ScrollView {
                     VStack(spacing: 2) {
-                        workspaceLinks
-                        Divider().padding(9)
-                        HStack { Text("文献集").font(.caption.bold()).foregroundStyle(.secondary); Spacer() }.padding(.horizontal, 12)
                         allPapersRow
                         ForEach(projectsStore.projects) { project in
                             projectRow(project).padding(.leading, project.parentId == nil ? 0 : 14)
@@ -272,9 +245,6 @@ struct LibraryPage: View {
                     .padding(8)
                 }
                 .transition(.identity)
-            } else {
-                workspaceLinks
-                Spacer(minLength: 0)
             }
         }
         .clipped()
@@ -336,7 +306,6 @@ struct LibraryPage: View {
                     Button("处理任务") { router.libraryManagement = .tasks }
                     Button("回收站") { router.libraryManagement = .trash }
                     Button("未引用文件") { router.libraryManagement = .files }
-                    Button("设置") { router.go(.settings) }
                 } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("导入与管理")
             }
@@ -639,6 +608,7 @@ struct LibraryPage: View {
         router.libraryPosition = nil; router.recentPosition = nil
         router.relationFocus = nil
         router.relationSearch = ""
+        router.experimentSearch = ""
         var f = papersStore.filter
         f.projectId = projectId
         papersStore.setFilter(f)

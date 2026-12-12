@@ -8,7 +8,7 @@ struct MetaCard: View {
     var body: some View {
         if let detail = readerStore.paper {
             ScrollView {
-                overview(detail).padding(20)
+                overview(detail).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
             }
         }
     }
@@ -17,7 +17,7 @@ struct MetaCard: View {
         let paper = detail.paper
         let characters = detail.blocks.reduce(0) { $0 + $1.textOriginal.count }
         let minutes = max(1, Int((Double(characters) / 1100).rounded()))
-        return VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(paper.displayTitle)
                     .font(.system(size: 18, weight: .semibold)).foregroundStyle(palette.gray900)
@@ -25,10 +25,6 @@ struct MetaCard: View {
                 if !paper.titleZh.isEmpty && paper.titleZh != paper.displayTitle {
                     Text(paper.titleZh).font(.system(size: 13)).foregroundStyle(palette.gray600)
                         .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-                }
-                if !paper.authors.isEmpty {
-                    Text(paper.authors.prefix(6).joined(separator: " · ") + (paper.authors.count > 6 ? " 等" : ""))
-                        .font(.system(size: 11)).foregroundStyle(palette.gray500).lineSpacing(3)
                 }
                 if !paper.venue.isEmpty || paper.year != nil {
                     HStack(spacing: 8) {
@@ -38,31 +34,10 @@ struct MetaCard: View {
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.gray600)
                 }
             }
-            HStack {
-                Text(paper.metaSource == MetaSource.manual ? "手动" : (paper.metaSource == MetaSource.auto ? "已识别" : "本地"))
-                    .font(.system(size: 11)).foregroundStyle(palette.gray600)
-                    .padding(.horizontal, 8).padding(.vertical, 4).liquidInset(cornerRadius: ControlSpec.radius)
-                Spacer()
-            }
-            if paper.doi?.isEmpty == false || paper.arxivId?.isEmpty == false {
-                VStack(alignment: .leading, spacing: 5) {
-                    if let doi = paper.doi, !doi.isEmpty { Text("DOI：\(doi)") }
-                    if let arxiv = paper.arxivId, !arxiv.isEmpty { Text("arXiv：\(arxiv)") }
-                }.font(.system(size: 11)).foregroundStyle(palette.gray600).textSelection(.enabled)
-            }
-            HStack(spacing: 14) {
+            FlowChips(spacing: 7) {
                 fact("\(minutes) 分钟", icon: "clock")
                 fact("\(PaperOutline.entries(detail.blocks).count) 节点", icon: "text.alignleft")
                 if !paper.difficultyEstimate.isEmpty { fact(paper.difficultyEstimate, icon: "gauge.with.dots.needle.50percent") }
-            }
-            if !paper.domainTags.isEmpty {
-                FlowChips {
-                    ForEach(paper.domainTags, id: \.self) { tag in
-                        Text(tag).font(.system(size: 11)).foregroundStyle(palette.gray600)
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .liquidInset(cornerRadius: ControlSpec.radius)
-                    }
-                }
             }
             if !paper.tldr.isEmpty {
                 HStack(alignment: .top, spacing: 12) {
@@ -74,6 +49,26 @@ struct MetaCard: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(13).liquidInset(cornerRadius: 16, tint: palette.accentFaint)
+            }
+            DisclosureGroup("书目信息") {
+                VStack(alignment: .leading, spacing: 7) {
+                    if !paper.authors.isEmpty { Text(paper.authors.joined(separator: " · ")) }
+                    if let doi = paper.doi, !doi.isEmpty { Text("DOI · \(doi)") }
+                    if let arxiv = paper.arxivId, !arxiv.isEmpty { Text("arXiv · \(arxiv)") }
+                    Text(paper.metaSource == MetaSource.manual ? "手动录入" : (paper.metaSource == MetaSource.auto ? "自动识别" : "本地记录"))
+                        .foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            }.font(.callout).padding(12).liquidInset(cornerRadius: 14)
+            if !paper.domainTags.isEmpty {
+                FlowChips {
+                    ForEach(paper.domainTags, id: \.self) { tag in
+                        Text(tag).font(.system(size: 11)).foregroundStyle(palette.gray600)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .liquidInset(cornerRadius: ControlSpec.radius)
+                    }
+                }
             }
             if !paper.narrativeSummary.isEmpty {
                 summary("全文主线") { Text(paper.narrativeSummary).summaryBody(palette: palette) }
@@ -99,9 +94,8 @@ struct MetaCard: View {
                                 if let first = entity.blockRefs.first { readerStore.scrollToBlock(first, centered: true) }
                             } label: {
                                 Text(entity.name).font(.system(size: 11)).foregroundStyle(palette.accent)
-                                    .lineLimit(2).padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(palette.accentSoft.opacity(0.65), in: Capsule())
-                            }.buttonStyle(.plain)
+                                    .lineLimit(2)
+                            }.controlSize(.small).readerAction()
                                 .help(entity.definitionZh.isEmpty ? entity.category : entity.definitionZh)
                         }
                     }
@@ -113,7 +107,8 @@ struct MetaCard: View {
 
     private func fact(_ text: String, icon: String) -> some View {
         Label(text, systemImage: icon).font(.system(size: 11)).foregroundStyle(palette.gray500)
-            .lineLimit(1)
+            .lineLimit(1).padding(.horizontal, 10).padding(.vertical, 6)
+            .liquidInset(cornerRadius: ControlSpec.radius)
     }
 
     private func summary<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

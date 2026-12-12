@@ -246,3 +246,12 @@ private struct TrafficLightTopPaddingModifier: ViewModifier {
         #endif
     }
 }
+
+extension View {
+    /// Keep the same interactive GlassSurface and label contrast as the floating tools,
+    /// including when the window is inactive beside another app.
+    func readerAction(prominent: Bool = false) -> some View {
+        font(.system(size: 12, weight: .medium))
+            .buttonStyle(LiquidActionButtonStyle(prominent: prominent, horizontalPadding: 11, verticalPadding: 6))
+    }
+}

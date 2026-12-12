@@ -63,31 +63,33 @@ struct ChemistryPanel: View {
                 } label: {
                     Label(source?.role == .main ? "论文正文" : source?.originalFileName ?? "源文件", systemImage: "doc.text")
                         .lineLimit(1)
-                }.menuStyle(.borderlessButton).frame(maxWidth: 160, alignment: .leading)
+                }.menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: source?.role == .main ? 92 : 130, alignment: .leading)
+                    .padding(.horizontal, 10).frame(height: 28).liquidTool()
                     .help(source?.originalFileName ?? "源文件")
                 Spacer()
                 Button {
                     showWorkflow.toggle()
                 } label: {
                     Label(showWorkflow ? "返回结果" : "识别与任务", systemImage: showWorkflow ? "chevron.left" : "sparkles")
-                }.controlSize(.small).disabled(checkingRecommendation)
-            }.padding(.horizontal, 16).padding(.vertical, 12)
-            if busy || services.chemistry.experimentProgress.contains(paperId) {
-                ProgressView("整理中…").controlSize(.small)
-            }
-            if !error.isEmpty {
-                Text(error).font(.caption).foregroundStyle(palette.danger).textSelection(.enabled).padding(10)
-            }
-            if !showWorkflow, let pending = jobs.first(where: { !$0.state.terminal || $0.state == .submissionUnknown }) {
-                Button(pending.state.label + " · 查看任务") { showWorkflow = true }.buttonStyle(.link)
-            }
+                }.readerAction().fixedSize().disabled(checkingRecommendation)
+            }.padding(.horizontal, 16).padding(.bottom, 10)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if busy || services.chemistry.experimentProgress.contains(paperId) {
+                        ProgressView("整理中…").controlSize(.small)
+                    }
+                    if !error.isEmpty {
+                        Text(error).font(.caption).foregroundStyle(palette.danger).textSelection(.enabled).padding(10)
+                    }
+                    if !showWorkflow, let pending = jobs.first(where: { !$0.state.terminal || $0.state == .submissionUnknown }) {
+                        Button(pending.state.label + " · 查看任务") { showWorkflow = true }.controlSize(.small).readerAction()
+                    }
                     if showWorkflow { workflowActions }
                     else if !initialized { ProgressView().controlSize(.small) }
                     else if tab == .molecules { structureResults }
                     else if tab == .experiments { experimentResults }
-                }.padding(.horizontal, 16).padding(.bottom, 22)
+                }.padding(.horizontal, 16).padding(.vertical, 6).padding(.bottom, 12)
             }.id(showWorkflow ? "workflow" : "\(tab.rawValue)-\(focusedExperiment ?? "")-\(focusedMolecule ?? "")-\(selectedDocumentId)")
         }
         .task(id: "\(paperId)-\(selectedDocumentId)-\(services.chemistry.changeVersion)") { await reload() }
@@ -134,7 +136,7 @@ struct ChemistryPanel: View {
                 emptyContent("还没有分子结构", icon: "hexagon", action: "检查识别建议")
             } else if let revision = current {
                 if molecules.count > 1 {
-                    ResearchSearch(text: $query, prompt: "代号、名称、分子式或 SMILES")
+                    ResearchSearch(text: $query, prompt: "代号、名称、分子式或 SMILES", glass: true)
                 }
                 let matches = molecules.filter { query.isEmpty || ReadingIndex.fields($0).localizedStandardContains(query) }
                 if matches.isEmpty { Text("未找到匹配的分子").foregroundStyle(.secondary) }
@@ -166,7 +168,7 @@ struct ChemistryPanel: View {
             if let recommendation, tab == .molecules {
                 Text(recommendation.reasons.first ?? "").foregroundStyle(.secondary).lineLimit(4)
             }
-            Button(action) { showWorkflow = true }.buttonStyle(.borderedProminent)
+            Button(action) { showWorkflow = true }.readerAction(prominent: true)
             Text("上传前会请你确认文件和识别范围。").font(.caption).foregroundStyle(.secondary)
         }.multilineTextAlignment(.center).padding(.vertical, 36).frame(maxWidth: .infinity)
     }
@@ -180,44 +182,50 @@ struct ChemistryPanel: View {
                 showSource(ChemicalSourcePreview(url: url, name: source.originalFileName, region: region))
             }
         }
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(moleculeTitle(molecule)).font(.title.bold()).lineLimit(2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(moleculeTitle(molecule)).font(.title2.bold()).lineLimit(2)
+                    if let name = molecule.name, name.value != moleculeTitle(molecule) {
+                        Text(name.value).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
                 Button {
                     editingMoleculeId = molecule.id; moleculeLabel = molecule.label
                     moleculeName = molecule.name?.value ?? ""; editingIdentity = true
-                } label: { Image(systemName: "pencil") }.buttonStyle(.plain).help("校正代号与名称")
+                } label: { Image(systemName: "pencil") }.controlSize(.small).readerAction().help("校正代号与名称")
                 Spacer()
                 reviewMenu(molecule.reviewState) { state in
                     try await services.library.setMoleculeReview(paperId: paperId, occurrenceId: molecule.id, state: state)
                 }
             }
-            if let name = molecule.name { Text(name.value).font(.headline).textSelection(.enabled) }
             if let svg = molecule.computedStructure?.svg, let image = NSImage(data: Data(svg.utf8)) {
-                Image(nsImage: image).resizable().scaledToFit().padding(8)
-                    .frame(maxWidth: .infinity).frame(height: 162)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 14))
+                Image(nsImage: image).resizable().scaledToFit().padding(2)
+                    .frame(maxWidth: .infinity).frame(height: 132)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(4).liquidInset(cornerRadius: 16)
                     .accessibilityLabel("本地绘制的分子结构")
                     .contentShape(Rectangle()).onTapGesture(perform: open)
                     .help(region == nil ? "本地绘制的分子结构" : "对照原图")
             }
             if let formula = molecule.computedStructure?.formula {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(formula).font(.system(size: 19, weight: .medium, design: .rounded)).textSelection(.enabled)
+                    Text(verbatim: formula)
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .textSelection(.enabled)
                     Spacer()
                     Text("RDKit 本地计算").font(.caption).foregroundStyle(.secondary)
                 }
             } else if let reason = molecule.computedStructure?.reason { Text(reason).foregroundStyle(.secondary) }
-            HStack {
+            FlowChips(spacing: 8) {
                 if let region, url != nil {
                     Button("原图 P\(region.pageIndex + 1)", systemImage: "scope", action: open)
-                        .buttonStyle(.borderedProminent)
+                        .readerAction(prominent: true)
                 }
                 Button("加入提问", systemImage: "text.bubble") {
                     readerStore.addAttachedContext(AttachedContext(type: "text_selection", snippet:
                         "识别结构（\(molecule.reviewState.label)） \(molecule.label) \(molecule.name?.value ?? "")，SMILES=\(molecule.smilesExpanded)，本地计算分子式=\(molecule.computedStructure?.formula ?? "未知")。请结合原图核对。"))
-                    tab = .chat
-                }
+                }.readerAction()
             }
             DisclosureGroup("SMILES 与计算来源") {
                 VStack(alignment: .leading, spacing: 7) {
@@ -227,21 +235,20 @@ struct ChemistryPanel: View {
                     Button("复制 SMILES") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(molecule.smilesExpanded, forType: .string)
-                    }.disabled(molecule.smilesExpanded.isEmpty)
+                    }.controlSize(.small).readerAction().disabled(molecule.smilesExpanded.isEmpty)
                 }.padding(.vertical, 8)
-            }.font(.subheadline)
-            Divider()
+            }.font(.subheadline).padding(11).liquidInset(cornerRadius: 14)
             HStack {
                 Text("关联实验 · \(linked.count)").font(.headline)
                 Spacer()
-                Button("全部 \(experiments.count)") { focusedExperiment = nil; tab = .experiments }.buttonStyle(.link)
+                Button("全部 \(experiments.count)") { focusedExperiment = nil; tab = .experiments }.controlSize(.small).readerAction()
             }
             if linked.isEmpty { Text("在实验详情中调整分子关联。").foregroundStyle(.secondary) }
             ForEach(linked) { record in
                 experimentLink(record)
             }
             Button("查看关联文献", systemImage: "point.3.connected.trianglepath.dotted") { router.explore(paperId) }
-                .buttonStyle(.link)
+                .controlSize(.small).readerAction()
         }
     }
 
@@ -328,9 +335,9 @@ struct ChemistryPanel: View {
                 Text("基于文字与图注的建议，图像内容请核对预览。图注与图像可能分处相邻页。")
                     .font(.system(size: 11)).foregroundStyle(palette.gray500)
                 Button("重新判断") { Task { await checkRecommendation(force: true, showScope: false) } }
-                    .font(.system(size: 12)).disabled(checkingRecommendation)
+                    .controlSize(.small).readerAction().disabled(checkingRecommendation)
             }
-            ToolbarButton(title: recommendation == nil ? "检查建议与范围" : "选择范围并确认", icon: "sparkles",
+            ToolbarButton(title: recommendation == nil ? "检查建议与范围" : "选择范围并确认", icon: "sparkles", kind: .primary,
                           busy: checkingRecommendation, disabled: selectedDocumentId.isEmpty) {
                 Task { await checkRecommendation() }
             }
@@ -356,9 +363,9 @@ struct ChemistryPanel: View {
                         .font(.system(size: 11)).foregroundStyle(palette.gray500)
                     if let error = job.error { Text(error).font(.system(size: 11)).foregroundStyle(palette.danger) }
                     if job.state == .stopped || (job.state == .failed && job.canResume) {
-                        Button("继续已有任务") { services.chemistry.resume(job) }.font(.system(size: 12))
+                        Button("继续已有任务") { services.chemistry.resume(job) }.controlSize(.small).readerAction()
                     } else if !job.state.terminal {
-                        Button("停止本地等待") { services.chemistry.stop(job.id) }.font(.system(size: 12))
+                        Button("停止本地等待") { services.chemistry.stop(job.id) }.controlSize(.small).readerAction()
                     }
                 }.padding(10).liquidInset(cornerRadius: 12)
             }
@@ -368,7 +375,7 @@ struct ChemistryPanel: View {
     @ViewBuilder private var experimentResults: some View {
         if let record = experiments.first(where: { $0.id == focusedExperiment }) {
             HStack {
-                Button("全部实验", systemImage: "chevron.backward") { focusedExperiment = nil }.buttonStyle(.link)
+                Button("全部实验", systemImage: "chevron.backward") { focusedExperiment = nil }.controlSize(.small).readerAction()
                 Spacer()
                 reviewMenu(record.reviewState) { state in
                     try await services.library.setExperimentReview(paperId: paperId, documentId: selectedDocumentId,
@@ -382,15 +389,14 @@ struct ChemistryPanel: View {
                 ForEach(Array(record.blockIds.enumerated()), id: \.offset) { offset, id in
                     let page = readerStore.paper?.blocks.first { $0.id == id }?.pageIdx
                     Button("证据 \(offset + 1)" + (page.map { " · P\($0 + 1)" } ?? "")) { openExperimentEvidence(id) }
-                        .controlSize(.small)
+                        .controlSize(.small).readerAction()
                 }
             }
             Button("加入提问", systemImage: "text.bubble") {
                 readerStore.addAttachedContext(AttachedContext(type: "text_selection",
                     refBlockId: readerStore.paper?.blocks.contains(where: { $0.id == record.blockIds.first }) == true ? record.blockIds.first : nil,
                     snippet: "实验整理（\(record.reviewState.label)）\(record.title)\n\(record.description)\n条件 \(record.conditions)\n结果 \(record.outcomes)"))
-                tab = .chat
-            }
+            }.readerAction(prominent: true)
             HStack {
                 Text("关联分子").font(.headline)
                 Spacer()
@@ -407,17 +413,18 @@ struct ChemistryPanel: View {
                             }
                         }
                     }
-                }.fixedSize().disabled(molecules.isEmpty)
+                }.menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 10).frame(height: 26)
+                    .liquidTool().disabled(molecules.isEmpty)
             }
             ForEach(molecules.filter { record.moleculeIds.contains($0.id) }) { item in
                 Button(moleculeTitle(item) + "  ·  " + (item.name?.value ?? item.computedStructure?.formula ?? item.reviewState.label),
-                       systemImage: "hexagon") { focusedMolecule = item.id; tab = .molecules }.buttonStyle(.link)
+                       systemImage: "hexagon") { focusedMolecule = item.id; tab = .molecules }.controlSize(.small).readerAction()
             }
             ExperimentFields(record: record)
         } else if experiments.isEmpty {
             emptyContent("还没有实验记录", icon: "flask", action: "查看整理选项")
         } else {
-            ResearchSearch(text: $query, prompt: "搜索实验、条件、结果")
+            ResearchSearch(text: $query, prompt: "搜索实验、条件、结果", glass: true)
             let matches = experiments.filter { query.isEmpty || ReadingIndex.fields($0).localizedStandardContains(query) }
             Text("\(matches.count) 条实验").font(.headline)
             ForEach(matches) { record in experimentLink(record) }
@@ -436,8 +443,9 @@ struct ChemistryPanel: View {
                 }
                 Text((record.kind == .computational ? "计算实验" : "化学实验") + "  ·  " + record.reviewState.label)
                     .font(.caption).foregroundStyle(.secondary)
-                Divider()
-            }.padding(.vertical, 3).contentShape(Rectangle())
+            }
+            .padding(12).contentShape(Rectangle())
+            .background { GlassSurface(shape: RoundedRectangle(cornerRadius: 15), interactive: true) }
         }.buttonStyle(.plain)
     }
 
@@ -547,7 +555,7 @@ struct ExperimentFields: View {
                         Text(values[key] ?? "").monospacedDigit().fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     }.font(.system(size: 12)).textSelection(.enabled)
                 }
-            }.padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+            }.padding(12).liquidInset(cornerRadius: 15)
         }
     }
 }

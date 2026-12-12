@@ -9,17 +9,19 @@ final class Router {
         case library
         case methods
         case relations
+        case experiments
         case settings
         case reader(paperId: String)
     }
 
     enum Inspector: String, CaseIterable {
-        case overview = "概览", molecules = "分子", experiments = "实验", chat = "问答"
+        case overview = "概览", molecules = "分子", experiments = "实验"
     }
     struct Destination {
         let tab: Inspector
         var document: String? = nil
         var item: String? = nil
+        var showConversation = false
     }
     var page: Page = .home
     var returnPage: Page = .library
@@ -28,6 +30,7 @@ final class Router {
     var relationMode = "graph"
     var relationKind = "all"
     var relationSearch = ""
+    var experimentSearch = ""
     var librarySearch = ""
     var libraryDomain = ""
     var libraryStatus = "all"
@@ -37,17 +40,17 @@ final class Router {
     var libraryPosition: String?
     var recentPosition: String?
 
-    func openPaper(_ id: String, in tab: Inspector, document: String? = nil, item: String? = nil) {
+    func openPaper(_ id: String, in tab: Inspector, document: String? = nil, item: String? = nil, showConversation: Bool = false) {
         go(.reader(paperId: id))
         if page == .reader(paperId: id) {
-            inspector = Destination(tab: tab, document: document, item: item)
+            inspector = Destination(tab: tab, document: document, item: item, showConversation: showConversation)
         }
     }
-    func explore(_ id: String? = nil, mode: String = "graph") {
+    func explore(_ id: String) {
         go(.relations)
         if page == .relations {
-            if let id { relationFocus = id }
-            relationMode = mode
+            relationFocus = id
+            relationMode = "graph"
             relationKind = "all"
             relationSearch = ""
         }

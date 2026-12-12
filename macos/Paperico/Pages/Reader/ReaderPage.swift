@@ -49,16 +49,34 @@ struct ReaderPage: View {
         }
         .background(Color.clear)
         .environment(\.trafficLightClearance, 0)
+        .overlay(alignment: .bottomLeading) {
+            if !presentsHiddenPanels {
+                let inline = floatingPanelsFit(containerWidth) && !hideInspector
+                let readingWidth = containerWidth - (inline ? rightWidth + 24 : 0)
+                WorkspaceNav(collapsed: false, currentPaperId: paperId, includesDirectory: true,
+                             canToggleMargin: readingWidth >= LayoutBreakpoint.reader,
+                             surfaceScheme: colorScheme)
+                    .padding(14)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if (hideInspector || !floatingPanelsFit(containerWidth)) && !presentsHiddenPanels {
+                PillIconButton(title: "打开论文信息与对话", icon: Ic.messagesSquare) {
+                    hideInspector = false
+                    presentsHiddenPanels = !floatingPanelsFit(containerWidth)
+                }
+                .padding(14)
+            }
+        }
         .onAppear {
             tab = router.inspector.tab
-            if tab != .overview { presentsHiddenPanels = !floatingPanelsFit(containerWidth) }
+            if tab != .overview || router.inspector.showConversation { presentsHiddenPanels = !floatingPanelsFit(containerWidth) }
         }
         .task(id: paperId) { await bootstrap() }
         .task(id: "\(paperId):\(services.pipeline.isProcessing(paperId))") { await pollLoop() }
         .task { await perfLoop() }
         .onChange(of: readerStore.attachedContext.count) { oldValue, newValue in
             guard newValue > oldValue else { return }
-            tab = .chat
             hideInspector = false
             presentsHiddenPanels = !floatingPanelsFit(containerWidth)
         }
@@ -134,12 +152,7 @@ struct ReaderPage: View {
             // margins still leave room to dismiss without squeezing the chat.
             let drawerWidth = visible ? rightWidth : min(rightWidth, max(0, shell.size.width - 24))
             ZStack(alignment: .trailing) {
-                ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth,
-                            inspectorVisible: visible, openInspector: { destination in
-                        tab = destination
-                        hideInspector = false
-                        presentsHiddenPanels = !floatingPanelsFit(shell.size.width)
-                    })
+                ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth)
                     .environment(\.containerWidth, shell.size.width - (visible ? rightWidth + 24 : 0))
                     .disabled(original != nil)
                     .accessibilityHidden(original != nil)

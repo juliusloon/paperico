@@ -13,6 +13,7 @@ struct WorkspaceNav: View {
     var enabled = true
     var currentPaperId: String?
     var includesDirectory = false
+    var canToggleMargin = false
     var surfaceScheme: ColorScheme?
 
     @Environment(\.containerWidth) private var containerWidth
@@ -29,7 +30,8 @@ struct WorkspaceNav: View {
             .anchorPreference(key: WorkspaceMenuPreferenceKey.self, value: .bounds) { anchor in
                 [WorkspaceMenuRequest(id: sourceId, anchor: anchor, section: section,
                                       collapsed: isCollapsed, enabled: enabled, currentPaperId: currentPaperId,
-                                      includesDirectory: includesDirectory, surfaceScheme: surfaceScheme,
+                                      includesDirectory: includesDirectory, canToggleMargin: canToggleMargin,
+                                      surfaceScheme: surfaceScheme,
                                       dismiss: { section = nil }, toggle: { next in
                                           section = section == next ? nil : next
                                       })]
@@ -49,9 +51,32 @@ struct WorkspaceMenuRequest: Identifiable {
     let enabled: Bool
     let currentPaperId: String?
     let includesDirectory: Bool
+    let canToggleMargin: Bool
     let surfaceScheme: ColorScheme?
     let dismiss: () -> Void
     let toggle: (WorkspaceMenuSection) -> Void
+
+    struct NavPage: Identifiable {
+        let page: Router.Page
+        let label: String
+        let icon: String
+        var id: String { label }
+    }
+
+    func pages(lastPaperId: String?) -> [NavPage] {
+        var items = [
+            NavPage(page: .home, label: "最近阅读", icon: "clock"),
+            NavPage(page: .library, label: "论文库", icon: Ic.library),
+            NavPage(page: .methods, label: "方法索引", icon: Ic.layers),
+            NavPage(page: .relations, label: "文献关系", icon: "point.3.connected.trianglepath.dotted"),
+            NavPage(page: .experiments, label: "实验库", icon: "flask")
+        ]
+        if let id = currentPaperId ?? lastPaperId, !id.isEmpty {
+            items.append(NavPage(page: .reader(paperId: id), label: "阅读器", icon: Ic.bookOpen))
+        }
+        items.append(NavPage(page: .settings, label: "设置", icon: Ic.settings))
+        return items
+    }
 }
 
 struct WorkspaceMenuPreferenceKey: PreferenceKey {
@@ -80,7 +105,7 @@ struct WorkspaceMenuOverlay: View {
                         let width = min(isCompactButton ? WorkspaceNavMetrics.railWidth : WorkspaceNavMetrics.expandedWidth,
                                         geometry.size.width - anchor.minX - 14)
                         let available = max(WorkspaceNavMetrics.barHeight, anchor.maxY - 44)
-                        let rows = request.currentPaperId == nil && router.lastPaperId == nil ? 5 : 6
+                        let rows = request.pages(lastPaperId: router.lastPaperId).count
                         let height: CGFloat = switch request.section {
                         case .pages: min(available, WorkspaceNavMetrics.barHeight + 24 + CGFloat(rows) * 43)
                         case .directory: min(available, 520)
@@ -120,28 +145,6 @@ private struct WorkspaceNavSurface: View {
         case "light": false
         default: colorScheme == .dark
         }
-    }
-
-
-    private struct NavPage: Identifiable {
-        let page: Router.Page
-        let label: String
-        let icon: String
-        var id: String { label }
-    }
-
-    private var pages: [NavPage] {
-        var items = [
-            NavPage(page: .home, label: "首页", icon: Ic.house),
-            NavPage(page: .library, label: "论文库", icon: Ic.library),
-            NavPage(page: .methods, label: "方法索引", icon: Ic.layers),
-            NavPage(page: .relations, label: "文献关系", icon: "point.3.connected.trianglepath.dotted")
-        ]
-        if let id = request.currentPaperId ?? router.lastPaperId, !id.isEmpty {
-            items.append(NavPage(page: .reader(paperId: id), label: "阅读器", icon: Ic.bookOpen))
-        }
-        items.append(NavPage(page: .settings, label: "设置", icon: Ic.settings))
-        return items
     }
 
     var body: some View {
@@ -226,7 +229,7 @@ private struct WorkspaceNavSurface: View {
     private var pageMenu: some View {
         ScrollView {
             VStack(spacing: 3) {
-                ForEach(pages) { item in
+                ForEach(request.pages(lastPaperId: router.lastPaperId)) { item in
                     Button {
                         request.dismiss()
                         router.go(item.page)
@@ -236,7 +239,7 @@ private struct WorkspaceNavSurface: View {
                             Text(item.label).font(.system(size: 13))
                             Spacer(minLength: 0)
                             if item.page == router.page {
-                                Text("当前").font(.system(size: 10)).foregroundStyle(.secondary)
+                                Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(palette.accent)
                             }
                         }
                         .foregroundStyle(.primary)
@@ -245,6 +248,7 @@ private struct WorkspaceNavSurface: View {
                                     in: RoundedRectangle(cornerRadius: CornerRadius.inset))
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                        .accessibilityAddTraits(item.page == router.page ? .isSelected : [])
                 }
             }.padding(8)
         }
@@ -257,6 +261,16 @@ private struct WorkspaceNavSurface: View {
                 HStack {
                     Text("论文逻辑链").font(.system(size: 13, weight: .semibold))
                     Spacer()
+                    if request.canToggleMargin && readerStore.viewMode == .text {
+                        Button {
+                            readerStore.toggleLeftPanel()
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                                .foregroundStyle(readerStore.leftPanelCollapsed ? Color.secondary : palette.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .help(readerStore.leftPanelCollapsed ? "显示页边逻辑链" : "隐藏页边逻辑链")
+                    }
                     Text("\(readerStore.outlineEntries.count) 个节点")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }

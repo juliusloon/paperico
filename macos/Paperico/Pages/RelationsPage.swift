@@ -24,10 +24,10 @@ struct RelationsPage: View {
     @State private var experimentKind = "all"
     private var projectId: String? { store.filter.projectId }
     private var selectedPaperId: String? { router.relationFocus }
-    private var mode: String { router.relationMode }
-    private var isExperiment: Bool { mode == "experiments" }
+    private var mode: String { isExperiment ? "experiments" : router.relationMode }
+    private var isExperiment: Bool { router.page == .experiments }
     private var narrow: Bool { containerWidth < 860 }
-    private var query: String { router.relationSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var query: String { (isExperiment ? router.experimentSearch : router.relationSearch).trimmingCharacters(in: .whitespacesAndNewlines) }
     private var focal: PaperListItem? { papers.first { $0.id == selectedPaperId } }
 
     private struct LinkedExperiment: Identifiable {
@@ -99,17 +99,18 @@ struct RelationsPage: View {
         @Bindable var state = router
         return HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(projects.projects.first { $0.id == projectId }?.name ?? "全部论文")
+                Text((isExperiment ? "实验库" : "文献关系") + " · " + (projects.projects.first { $0.id == projectId }?.name ?? "全部论文"))
                     .font(.system(size: 21, weight: .bold)).lineLimit(1)
                 Text("\(papers.count) 篇文献  ·  \(visibleRelations.count) 条联系  ·  \(linkedExperiments.count) 条实验")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Picker("浏览方式", selection: $state.relationMode) {
-                Text("关系图").tag("graph")
-                Text("清单").tag("list")
-                Text("实验库").tag("experiments")
-            }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
+            if !isExperiment {
+                Picker("浏览方式", selection: $state.relationMode) {
+                    Text("关系图").tag("graph")
+                    Text("清单").tag("list")
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 130)
+            }
             Menu {
                 Button("刷新") { Task { await reload() } }
                 if !isExperiment { Toggle("显示已驳回联系", isOn: $showRejected) }
@@ -121,7 +122,7 @@ struct RelationsPage: View {
     private var filters: some View {
         @Bindable var state = router
         return HStack(spacing: 10) {
-            ResearchSearch(text: $state.relationSearch, prompt: isExperiment ? "搜索论文、实验条件或结果" : "搜索论文或关联依据")
+            ResearchSearch(text: isExperiment ? $state.experimentSearch : $state.relationSearch, prompt: isExperiment ? "搜索论文、实验条件或结果" : "搜索论文或关联依据")
             if isExperiment {
                 Picker("实验类型", selection: $experimentKind) {
                     Text("全部实验").tag("all")
