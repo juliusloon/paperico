@@ -490,7 +490,7 @@ private struct PaperNetwork: View {
                         Button { focus(paper.id) } label: {
                             VStack(spacing: 4) {
                                 Text("\(edges[paper.id]?.count ?? 0)")
-                                    .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+                                    .font(.caption.bold().monospacedDigit()).foregroundStyle(color(for: paper).contrastingForeground)
                                     .frame(width: 26, height: 26).background(color(for: paper), in: Circle())
                                 Text(paper.displayTitle).lineLimit(2).multilineTextAlignment(.center)
                                     .font(.system(size: 11, weight: .medium)).padding(.horizontal, 4)
@@ -520,6 +520,6 @@ private struct PaperNetwork: View {
     }
 
     private func color(for paper: PaperListItem) -> Color {
-        DomainColors.color(domains.firstIndex(where: paper.domainTags.contains) ?? -1)
+        palette.seriesColor(domains.prefix(6).firstIndex(where: paper.domainTags.contains) ?? -1)
     }
 }

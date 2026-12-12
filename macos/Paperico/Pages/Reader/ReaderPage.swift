@@ -18,6 +18,7 @@ struct ReaderPage: View {
     @State private var presentsHiddenPanels = false
     @State private var original: ChemicalSourcePreview?
     @State private var hideInspector = false
+    @State private var directoryRequest = 0
     @State private var destination = Router.Destination(tab: .overview)
     @State private var evidence: [ReaderEvidence] = []
     @State private var evidenceError = ""
@@ -71,18 +72,16 @@ struct ReaderPage: View {
         .background(Color.clear)
         .environment(\.trafficLightClearance, 0)
         .overlay(alignment: .bottomLeading) {
-            if !presentsHiddenPanels {
-                let inline = floatingPanelsFit(containerWidth) && !hideInspector
-                let readingWidth = containerWidth - (inline ? rightWidth + 24 : 0)
-                WorkspaceNav(collapsed: false, currentPaperId: paperId, includesDirectory: true,
-                             canToggleMargin: readingWidth >= LayoutBreakpoint.reader,
-                             surfaceScheme: colorScheme)
-                    .padding(14)
-            }
+            let inline = floatingPanelsFit(containerWidth) && !hideInspector
+            let readingWidth = containerWidth - (inline ? rightWidth + 24 : 0)
+            WorkspaceNav(collapsed: false, currentPaperId: paperId, includesDirectory: true,
+                         canToggleMargin: readingWidth >= LayoutBreakpoint.reader,
+                         surfaceScheme: colorScheme, directoryRequest: directoryRequest, hidden: presentsHiddenPanels)
+                .padding(14)
         }
         .overlay(alignment: .bottomTrailing) {
             if (hideInspector || !floatingPanelsFit(containerWidth)) && !presentsHiddenPanels {
-                PillIconButton(title: "打开论文信息与对话", icon: Ic.messagesSquare) {
+                PillIconButton(title: "展开论文信息与问答", icon: Ic.messagesSquare) {
                     hideInspector = false
                     presentsHiddenPanels = !floatingPanelsFit(containerWidth)
                 }
@@ -198,7 +197,19 @@ struct ReaderPage: View {
             ZStack(alignment: .trailing) {
                 ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth,
                             evidence: evidence, selectedEvidence: evidence.firstIndex { Focus($0) == activeEvidence } ?? -1,
-                            onEvidence: { selectEvidence($0) })
+                            onEvidence: { selectEvidence($0) },
+                            onToggleInspector: {
+                                if floatingPanelsFit(shell.size.width) {
+                                    hideInspector.toggle()
+                                    presentsHiddenPanels = false
+                                } else {
+                                    hideInspector = false
+                                    presentsHiddenPanels.toggle()
+                                }
+                            }, onToggleDirectory: {
+                                presentsHiddenPanels = false
+                                directoryRequest += 1
+                            })
                     .environment(\.containerWidth, shell.size.width - (visible ? rightWidth + 24 : 0))
                     .disabled(original != nil)
                     .accessibilityHidden(original != nil)
@@ -211,7 +222,7 @@ struct ReaderPage: View {
                     .padding(.trailing, visible ? rightWidth + 24 : 0)
                     .accessibilityHidden(presentsHiddenPanels && !visible)
                 if !visible, presentsHiddenPanels {
-                    OutsideDismissArea(label: "关闭论文信息与对话") { presentsHiddenPanels = false }
+                    OutsideDismissArea(label: "收起论文信息与问答") { presentsHiddenPanels = false }
                         .background(.black.opacity(0.08))
                         .transition(.opacity)
                 }

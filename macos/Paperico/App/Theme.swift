@@ -133,25 +133,7 @@ extension Color {
 enum MethodCategory {
     static let labels = Dictionary(uniqueKeysWithValues: MethodGroup.presets.map { ($0.id, $0.name) })
 
-    static let colors: [String: Color] = [
-        "ML_MODEL": Color(hex: "#2563eb")!,
-        "ALGORITHM": Color(hex: "#7c3aed")!,
-        "INSTRUMENT_METHOD": Color(hex: "#0891b2")!,
-        "DATASET_BENCHMARK": Color(hex: "#059669")!,
-        "METRIC": Color(hex: "#d97706")!,
-        "CHEMISTRY": Color(hex: "#dc2626")!,
-        "SOFTWARE_TOOL": Color(hex: "#4f46e5")!,
-        "OTHER": Color(hex: "#6b7280")!,
-    ]
-
     static func label(_ key: String) -> String { labels[key] ?? key }
-
-    /// 深色底上保持色相、混入约 65% 亮色提亮(设计规范:中性色阶反转,
-    /// 强调色按需调明度保证对比度);浅色底用原值。
-    static func color(_ key: String, dark: Bool = false) -> Color {
-        let base = colors[key] ?? colors["OTHER"]!
-        return dark ? base.mix(with: Color(hex: "#f4f6fa")!, ratio: 0.35) : base
-    }
 }
 
 // MARK: - Shadows

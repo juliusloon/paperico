@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import UniformTypeIdentifiers
 
 /// Shared collection scope for recent reading, papers and evidence exploration.
@@ -219,16 +218,14 @@ struct LibraryPage: View {
             }
 
             if !sidebarCollapsed {
-                ScrollView {
-                    VStack(spacing: 2) {
-                        allPapersRow
-                        ForEach(projectsStore.projects) { project in
-                            projectRow(project).padding(.leading, project.parentId == nil ? 0 : 14)
-                                .help(project.kind.label + " · " + project.name)
-                        }
-                        if !domains.isEmpty { Divider().padding(9); domainList }
+                GroupSidebarScroll {
+                    allPapersRow
+                    ForEach(projectsStore.projects) { project in
+                        projectRow(project).padding(.leading, project.parentId == nil ? 0 : 14)
+                            .help(project.kind.label + " · " + project.name)
                     }
-                    .padding(8)
+                } footer: {
+                    if !domains.isEmpty { Divider().padding(9); domainList }
                 }
                 .transition(.identity)
             }
@@ -284,7 +281,9 @@ struct LibraryPage: View {
                 if home && papersStore.filter.projectId != nil { Text(projectName).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer()
                 if !home && !compactContent { libraryModes }
-                Button("导入 PDF", systemImage: "plus") { openUpload() }.keyboardShortcut("o").buttonStyle(.borderedProminent)
+                Button("导入 PDF", systemImage: "plus") { openUpload() }.keyboardShortcut("o")
+                    .font(.system(size: 13, weight: .semibold)).fixedSize()
+                    .buttonStyle(LiquidActionButtonStyle(prominent: true, tint: palette.accent.mix(with: .black, ratio: 0.88), verticalPadding: 10))
                 Menu {
                     Button("从 Zotero 导入") { showZoteroImport = true }
                     if !exploring { Button("批量选择") { selectionMode = true } }
@@ -292,8 +291,9 @@ struct LibraryPage: View {
                     Button("处理任务") { router.libraryManagement = .tasks }
                     Button("回收站") { router.libraryManagement = .trash }
                     Button("未引用文件") { router.libraryManagement = .files }
-                } label: { Image(systemName: "ellipsis.circle").font(.title2) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("导入与管理")
+                } label: { Image(systemName: "ellipsis").font(.headline).frame(width: 38, height: 38).contentShape(Circle()) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .liquidTool().help("导入与管理").accessibilityLabel("导入与管理")
             }
             if !home && compactContent { libraryModes.frame(maxWidth: .infinity, alignment: .leading) }
             if exploring {
@@ -305,11 +305,12 @@ struct LibraryPage: View {
     }
 
     private var libraryModes: some View {
-        Picker("论文库视图", selection: Binding(get: { router.page }, set: { router.go($0) })) {
-            Text("论文").tag(Router.Page.library)
-            Text("文献关系").tag(Router.Page.relations)
-            Text("实验库").tag(Router.Page.experiments)
-        }.labelsHidden().pickerStyle(.segmented).frame(width: 238)
+        SlidingChoice(selection: Binding(get: {
+            router.page == .experiments ? "experiments" : router.page == .relations ? "relations" : "papers"
+        }, set: { value in
+            router.go(value == "experiments" ? .experiments : value == "relations" ? .relations : .library)
+        }), options: [("papers", "论文"), ("relations", "文献关系"), ("experiments", "实验库")])
+        .frame(width: 246).accessibilityElement(children: .contain).accessibilityLabel("论文库视图")
     }
 
     @ViewBuilder private var paperList: some View {
@@ -433,7 +434,7 @@ struct LibraryPage: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.top, 8)
         }
     }
 
@@ -561,13 +562,18 @@ struct LibraryPage: View {
     }
 
     private func paperTools(_ paper: PaperListItem, index: ReadingIndex) -> some View {
-        VStack(alignment: .trailing, spacing: 9) {
-            HStack(spacing: 12) {
-                Button { router.explore(paper.id) } label: { Image(systemName: "point.3.connected.trianglepath.dotted") }
-                    .buttonStyle(.plain).help("查看关联文献")
-                Menu { paperMenu(paper) } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("论文操作")
-            }.foregroundStyle(.secondary)
+        VStack(alignment: .trailing, spacing: 5) {
+            HStack(spacing: 0) {
+                Button { router.explore(paper.id) } label: {
+                    Image(systemName: "point.3.connected.trianglepath.dotted").frame(width: 34, height: 30)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).help("查看关联文献").accessibilityLabel("查看关联文献")
+                Divider().frame(height: 13)
+                Menu { paperMenu(paper) } label: {
+                    Image(systemName: "ellipsis").frame(width: 34, height: 30).contentShape(Rectangle())
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("论文操作").accessibilityLabel("论文操作")
+            }.foregroundStyle(palette.gray600).padding(.horizontal, 2).liquidTool()
             resultLink(index.molecules, tab: .molecules, paper: paper)
             resultLink(index.experiments, tab: .experiments, paper: paper)
         }.fixedSize()
@@ -875,97 +881,67 @@ private struct PaperRow: View {
     }
 }
 
-enum DomainColors {
-    static let colors: [Color] = [.blue, .teal, .orange, .purple, .pink, .indigo]
-    static func color(_ index: Int) -> Color {
-        colors.indices.contains(index) ? colors[index] : .gray
-    }
-}
-
 private struct DomainDistribution: View {
+    @Environment(\.palette) private var palette
     let domains: [(String, Int)]
     let selection: String
     let select: (String) -> Void
     @State private var expanded = false
-    @State private var angle: Int?
+    private let limit = 6
 
-    private struct Slice: Identifiable {
-        let id: Int
-        let label: String
-        let count: Int
-        let other: Bool
-    }
+    private func color(_ index: Int) -> Color { palette.seriesColor(index < limit ? index : -1) }
 
-    private var slices: [Slice] {
-        let n = DomainColors.colors.count
-        var result = domains.prefix(n).enumerated().map { Slice(id: $0.offset, label: $0.element.0, count: $0.element.1, other: false) }
-        if domains.count > n {
-            result.append(Slice(id: n, label: "其余领域", count: domains.dropFirst(n).reduce(0) { $0 + $1.1 }, other: true))
+    private var slices: [DistributionRing.Slice] {
+        var result = domains.prefix(limit).enumerated().map {
+            DistributionRing.Slice(id: $0.offset, label: $0.element.0, count: $0.element.1, color: color($0.offset))
+        }
+        if domains.count > limit {
+            result.append(.init(id: limit, label: "其他", count: domains.dropFirst(limit).reduce(0) { $0 + $1.1 }, color: color(limit)))
         }
         return result
     }
 
     var body: some View {
         let selected = domains.firstIndex { $0.0 == selection }
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text("领域分布").font(.subheadline.bold())
                 Spacer()
                 if !selection.isEmpty { Button("清除") { select(selection) }.buttonStyle(.link).font(.caption) }
             }
-            Chart(slices) { slice in
-                SectorMark(angle: .value("标注次数", slice.count), innerRadius: .ratio(0.64),
-                           outerRadius: .ratio(selected.map { min($0, DomainColors.colors.count) == slice.id } == true ? 1 : 0.93),
-                           angularInset: 1.1)
-                    .cornerRadius(3)
-                    .foregroundStyle(DomainColors.color(slice.id))
-                    .accessibilityLabel(slice.label)
-                    .accessibilityValue("\(slice.count) 次")
+            DistributionRing(values: slices, selected: selected.map { min($0, limit) }, total: domains.count, unit: "个领域") { index in
+                if index == limit { expanded.toggle() }
+                else { select(domains[index].0) }
             }
-            .chartAngleSelection(value: $angle)
-            .frame(height: 138)
-            .overlay {
-                VStack(spacing: 1) {
-                    Text("\(domains.count)").font(.title2.bold().monospacedDigit())
-                    Text("个领域").font(.caption).foregroundStyle(.secondary)
-                }.allowsHitTesting(false)
+            ForEach(Array(domains.prefix(limit).enumerated()), id: \.element.0) { index, pair in
+                legend(pair, index: index)
             }
-            .onChange(of: angle) { _, value in
-                guard var value else { return }
-                defer { angle = nil }
-                for slice in slices {
-                    if value < slice.count {
-                        if slice.other { expanded = true }
-                        else { select(slice.label) }
-                        break
-                    }
-                    value -= slice.count
-                }
-            }
-            Text("按标签次数占比，一篇可属多个领域").font(.system(size: 10)).foregroundStyle(.secondary)
-            ForEach(Array(domains.enumerated()), id: \.element.0) { index, pair in
-                if expanded || index < DomainColors.colors.count || index == selected {
-                    Button { select(pair.0) } label: {
-                        HStack {
-                            Circle().fill(DomainColors.color(index)).frame(width: 8, height: 8)
-                            Text(pair.0).lineLimit(1)
-                            Spacer()
-                            Text("\(pair.1)").monospacedDigit().foregroundStyle(.secondary)
-                        }.font(.callout).padding(.horizontal, 5).frame(height: 23)
-                            .background(index == selected ? Color.accentColor.opacity(0.13) : .clear, in: Capsule())
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("筛选 \(pair.0) · \(pair.1) 篇")
-                }
-            }
-            if domains.count > DomainColors.colors.count {
+            if domains.count > limit {
                 Button { expanded.toggle() } label: {
-                    HStack {
-                        if !expanded { Circle().fill(.gray).frame(width: 8, height: 8) }
-                        Text(expanded ? "收起领域" : "其余 \(domains.count - DomainColors.colors.count) 个领域")
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    }.padding(.horizontal, 5)
-                }.buttonStyle(.link).font(.caption)
+                    HStack(spacing: 8) {
+                        Circle().fill(color(limit)).frame(width: 8, height: 8)
+                        Text("其他")
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
+                    }.font(.callout).padding(.horizontal, 5).frame(height: 23).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                ForEach(domains.indices.dropFirst(limit), id: \.self) { index in
+                    if expanded || index == selected { legend(domains[index], index: index) }
+                }
             }
         }
+    }
+
+    private func legend(_ pair: (String, Int), index: Int) -> some View {
+        Button { select(pair.0) } label: {
+            HStack(spacing: 8) {
+                Circle().fill(color(index)).frame(width: 8, height: 8)
+                Text(pair.0).lineLimit(1)
+                Spacer()
+                Text("\(pair.1)").monospacedDigit().foregroundStyle(.secondary)
+            }.font(.callout).padding(.horizontal, 5).frame(height: 23)
+                .background(pair.0 == selection ? palette.accentSoft : .clear, in: Capsule())
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help("筛选 \(pair.0) · \(pair.1) 篇")
     }
 }

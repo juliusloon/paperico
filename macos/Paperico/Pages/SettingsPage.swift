@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// Native settings: AI 模型 / PDF 解析 / 阅读外观 / MCP 连接,
-/// readiness card, test-connection actions, bottom notice.
-/// 窄窗口保留桌面布局,侧栏收成三个圆形图标。
+/// 窄窗口保留桌面布局，侧栏收成图标。
 struct SettingsPage: View {
     @Environment(\.palette) private var palette
     @Environment(\.containerWidth) private var containerWidth
@@ -57,12 +55,13 @@ struct SettingsPage: View {
     @State private var appearanceFontSize = 18
 
     enum Tab: String, CaseIterable {
-        case model, parser, appearance, automation, about
+        case model, parser, appearance, shortcuts, automation, about
         var label: String {
             switch self {
             case .model: return "AI 模型"
             case .parser: return "PDF 解析"
             case .appearance: return "阅读外观"
+            case .shortcuts: return "快捷键"
             case .automation: return "MCP 连接"
             case .about: return "关于"
             }
@@ -72,6 +71,7 @@ struct SettingsPage: View {
             case .model: return Ic.bolt
             case .parser: return Ic.server
             case .appearance: return Ic.palette
+            case .shortcuts: return "keyboard"
             case .automation: return Ic.bot
             case .about: return "info.circle"
             }
@@ -135,7 +135,7 @@ struct SettingsPage: View {
     // MARK: sidebar
 
     private var sidebarCard: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        GroupSidebarScroll(inset: isCompact ? 6 : 18) {
             ForEach(Tab.allCases, id: \.self) { item in
                 Button {
                     tab = item
@@ -167,30 +167,28 @@ struct SettingsPage: View {
                     }
                 }
                 .buttonStyle(.plain)
-
                 .help(item.label).accessibilityLabel(item.label)
             }
-
-            Spacer(minLength: 0)
-
-            if !isCompact {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 9) {
-                    Image.ic(settingsKnown && llmReady && mineruReady ? Ic.check : Ic.shieldAlert)
-                        .font(.system(size: 16))
-                        .foregroundStyle(settingsKnown && llmReady && mineruReady ? palette.success : palette.accent)
-                    Text("使用前置条件").font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.gray700)
-                }
-                readinessRow("AI 模型", ready: settingsKnown ? llmReady : nil, awaitingAuthorization: settingsStore.credentialNeedsAuthorization(.llmApiKey))
-                readinessRow("PDF 解析", ready: settingsKnown ? mineruReady : nil, awaitingAuthorization: mineruMode != "local" && settingsStore.credentialNeedsAuthorization(.mineruToken))
-            }
-            .padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .liquidInset(tint: palette.accentFaint)
-            }
+        } footer: {
+            if !isCompact { readinessCard }
         }
-        .padding(isCompact ? 6 : 18)
         .liquidPanel(elevated: true)
+    }
+
+    private var readinessCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                Image.ic(settingsKnown && llmReady && mineruReady ? Ic.check : Ic.shieldAlert)
+                    .font(.system(size: 16))
+                    .foregroundStyle(settingsKnown && llmReady && mineruReady ? palette.success : palette.accent)
+                Text("使用前置条件").font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.gray700)
+            }
+            readinessRow("AI 模型", ready: settingsKnown ? llmReady : nil, awaitingAuthorization: settingsStore.credentialNeedsAuthorization(.llmApiKey))
+            readinessRow("PDF 解析", ready: settingsKnown ? mineruReady : nil, awaitingAuthorization: mineruMode != "local" && settingsStore.credentialNeedsAuthorization(.mineruToken))
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidInset(tint: palette.accentFaint)
     }
 
     private var settingsKnown: Bool { settingsStore.settings != nil }
@@ -221,7 +219,7 @@ struct SettingsPage: View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if tab != .about && settingsStore.credentialsNeedAuthorization {
+                    if tab != .about && tab != .shortcuts && settingsStore.credentialsNeedAuthorization {
                         credentialAccessNotice
                     }
                     sectionHeader
@@ -230,6 +228,7 @@ struct SettingsPage: View {
                         case .model: modelSection
                         case .parser: parserSection
                         case .appearance: appearanceSection
+                        case .shortcuts: ReaderShortcutSettings()
                         case .automation: automationSection
                         case .about: aboutSection
                         }
@@ -238,14 +237,14 @@ struct SettingsPage: View {
                     // The footer shares the form's scroll content. The viewport
                     // is a minimum height, so long forms push it below the text.
                     Spacer(minLength: 32)
-                    if tab != .automation && tab != .about {
+                    if tab != .automation && tab != .about && tab != .shortcuts {
                         HStack {
                             ToolbarButton(title: "保存配置", icon: Ic.save, kind: .primary, busy: saving) {
                                 switch tab {
                                 case .model: saveLLM()
                                 case .parser: saveMinerU()
                                 case .appearance: saveAppearance()
-                                case .automation, .about: break
+                                case .automation, .about, .shortcuts: break
                                 }
                             }
                             Spacer(minLength: 0)
@@ -256,8 +255,8 @@ struct SettingsPage: View {
                 .padding(.top, PageTitleSpec.contentInset)
                 .padding(.bottom, 66)
                 .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
-            }
-        }.liquidPanel(elevated: true).frame(maxHeight: .infinity)
+            }.id(tab)
+        }.frame(maxHeight: .infinity).trafficLightTopPadding(4)
     }
 
     private var credentialAccessNotice: some View {
@@ -289,7 +288,7 @@ struct SettingsPage: View {
         return HStack(alignment: .center, spacing: 18) {
             Text(title).font(PageTitleSpec.font).foregroundStyle(palette.gray900)
             Spacer(minLength: 0)
-            if tab != .about {
+            if tab != .about && tab != .shortcuts {
                 Label(status, systemImage: configured ? Ic.check : "exclamationmark.circle")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(configured ? palette.success : palette.gray500)
@@ -317,6 +316,8 @@ struct SettingsPage: View {
         case .appearance:
             return ["外观设置保存在本机。主题、强调色与正文字号在点击「保存配置」后生效；正文字号仅影响论文正文。",
                     "背景透明度与玻璃透明度分别调节，即时生效；文字和图标保持清晰。"]
+        case .shortcuts:
+            return ["点击右侧快捷键后按下新组合键，按 Esc 取消。修改自动保存在本机。", "PDF 或窄窗口下，逻辑链快捷键打开或收起目录。双语切换仅用于文本阅读。"]
         case .automation:
             return ["支持 MCP Streamable HTTP 的客户端可通过服务地址与访问 Token 连接，也可使用通用 JSON 配置。认证请求头为 Authorization: Bearer <Token>。",
                 "提供 10 个只读工具及论文资源，不会触发解析或模型调用。Paperico 需要保持运行，关闭开关会断开连接。",

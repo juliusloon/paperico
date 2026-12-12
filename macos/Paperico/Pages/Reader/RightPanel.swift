@@ -83,7 +83,7 @@ struct RightPanel: View {
                     Label("\(evidence.count)", systemImage: "list.bullet.rectangle")
                 }.menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 10).frame(height: 30)
                     .liquidTool().help("证据目录").accessibilityLabel("证据目录")
-                PillIconButton(title: "收起阅读工具", icon: "sidebar.right", size: 30, action: close)
+                PillIconButton(title: "收起论文信息与问答", icon: "sidebar.right", size: 30, action: close)
             }.padding(12)
             if destination.tab == .overview {
                 MetaCard()

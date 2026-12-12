@@ -15,6 +15,8 @@ struct WorkspaceNav: View {
     var includesDirectory = false
     var canToggleMargin = false
     var surfaceScheme: ColorScheme?
+    var directoryRequest = 0
+    var hidden = false
 
     @Environment(\.containerWidth) private var containerWidth
 
@@ -28,7 +30,7 @@ struct WorkspaceNav: View {
             .frame(width: isCollapsed ? WorkspaceNavMetrics.railWidth : WorkspaceNavMetrics.expandedWidth,
                    height: WorkspaceNavMetrics.barHeight)
             .anchorPreference(key: WorkspaceMenuPreferenceKey.self, value: .bounds) { anchor in
-                [WorkspaceMenuRequest(id: sourceId, anchor: anchor, section: section,
+                hidden ? [] : [WorkspaceMenuRequest(id: sourceId, anchor: anchor, section: section,
                                       collapsed: isCollapsed, enabled: enabled, currentPaperId: currentPaperId,
                                       includesDirectory: includesDirectory, canToggleMargin: canToggleMargin,
                                       surfaceScheme: surfaceScheme,
@@ -36,6 +38,10 @@ struct WorkspaceNav: View {
                                           section = section == next ? nil : next
                                       })]
             }
+            .onChange(of: directoryRequest) { _, _ in
+                if includesDirectory { section = section == .directory ? nil : .directory }
+            }
+            .onChange(of: hidden) { _, hidden in if hidden { section = nil } }
             .onChange(of: enabled) { _, active in if !active { section = nil } }
             .accessibilityHidden(true)
     }
@@ -267,7 +273,7 @@ private struct WorkspaceNavSurface: View {
                                 .foregroundStyle(readerStore.leftPanelCollapsed ? Color.secondary : palette.accent)
                         }
                         .buttonStyle(.plain)
-                        .help(readerStore.leftPanelCollapsed ? "显示页边逻辑链" : "隐藏页边逻辑链")
+                        .help(readerStore.leftPanelCollapsed ? "展开论文逻辑链" : "收起论文逻辑链")
                     }
                     Text("\(readerStore.outlineEntries.count) 个节点")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -356,11 +362,12 @@ struct WorkspaceSplitLayout<Sidebar: View, Content: View>: View {
                     }
                 }
                 .frame(width: reservedWidth)
+                .padding(.bottom, 14)
                 .zIndex(1)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
         }
-        .padding(14)
+        .padding([.horizontal, .top], 14)
         .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: railCollapsed)
         .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: temporarilyExpanded)
         .onChange(of: compact) { _, _ in temporarilyExpanded = false }

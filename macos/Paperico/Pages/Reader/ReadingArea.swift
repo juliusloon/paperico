@@ -11,6 +11,7 @@ struct ReadingArea: View {
     @Environment(\.palette) private var palette
     @Environment(\.containerWidth) private var containerWidth
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(ReaderStore.self) private var readerStore
     @Environment(AppServices.self) private var services
 
@@ -27,7 +28,9 @@ struct ReadingArea: View {
     @State private var pdfProgress: Double = 0
     @State private var pdfZoom: Double = 1
     @State private var pdfState = SharedPdfState()
-    @AppStorage("reader.pdfWholePage") private var wholePage = true
+    let onToggleInspector: () -> Void
+    let onToggleDirectory: () -> Void
+    @AppStorage(ReaderShortcuts.storageKey) private var shortcutData = Data()
     @State private var retranslateBusy = false
     @State private var retranslateRequestedFor = ""
     @State private var retranslateError = ""
@@ -87,17 +90,13 @@ struct ReadingArea: View {
                     layout: services.library.layout,
                     zoom: $pdfZoom,
                     progress: $pdfProgress,
-                    shared: pdfState, wholePage: wholePage,
+                    shared: pdfState,
                     onAttachSelection: { snippet in
                         readerStore.addAttachedContext(AttachedContext(
                             type: "text_selection", refBlockId: nil, refEntityId: nil, snippet: snippet
                         ))
                     }
                 )
-                // Only the paged presentation reserves room for the two floating controls.
-                // Continuous reading keeps its full-height scroll surface.
-                .padding(.top, wholePage ? 60 : 0)
-                .padding(.bottom, wholePage ? 76 : 0)
                 .opacity(viewMode == .pdf ? 1 : 0)
                 .allowsHitTesting(viewMode == .pdf)
                 .accessibilityHidden(viewMode != .pdf)
@@ -155,6 +154,25 @@ struct ReadingArea: View {
                 }
             }
         }
+        .background {
+            let keys = ReaderShortcuts(data: shortcutData)
+            ShortcutEventView { event in
+                guard isEnabled, !paperId.isEmpty, router.page == .reader(paperId: paperId),
+                      let key = ReaderKey(event), let action = keys.action(for: key) else { return false }
+                guard !event.isARepeat else { return true }
+                switch action {
+                case .outline:
+                    if isCompact || viewMode == .pdf { onToggleDirectory() }
+                    else { readerStore.toggleLeftPanel() }
+                case .inspector: onToggleInspector()
+                case .document: toggleViewMode()
+                case .language:
+                    guard viewMode == .text else { return false }
+                    toggleLanguage()
+                }
+                return true
+            }
+        }
         .onAppear { hydrateLocalState() }
         .onChange(of: paperId) { _, _ in hydrateLocalState() }
     }
@@ -174,7 +192,7 @@ struct ReadingArea: View {
         readerStore.setViewMode(viewMode)
         textProgress = LocalPrefs.textProgress(paperId: paperId)
         pdfProgress = LocalPrefs.pdfProgress(paperId: paperId)
-        pdfZoom = LocalPrefs.pdfZoom(paperId: paperId)
+        pdfZoom = min(2.4, max(0.6, LocalPrefs.pdfZoom(paperId: paperId)))
         if retranslateRequestedFor != paperId {
             retranslateError = ""
         }
@@ -199,7 +217,7 @@ struct ReadingArea: View {
                 PillIconButton(title: viewMode == .pdf ? "PDF 模式不提供译文切换" : "切换原文与双语，右键选择译文",
                                icon: readerStore.bilingualMode == .original ? Ic.pilcrow : Ic.languages,
                                active: viewMode == .text && readerStore.bilingualMode != .original) {
-                    readerStore.setBilingualMode(readerStore.bilingualMode == .original ? .bilingual : .original)
+                    toggleLanguage()
                 }
                 .contextMenu {
                     Button("原文") { readerStore.setBilingualMode(.original) }
@@ -222,7 +240,7 @@ struct ReadingArea: View {
                 .disabled(paper == nil || blocks.isEmpty || paperProcessing || retranslateBusy)
                 .help("重新翻译").accessibilityLabel("重新翻译")
                 .accessibilityValue(retranslateActive ? "正在翻译" : "")
-                if viewMode == .pdf && wholePage {
+                if viewMode == .pdf {
                     HStack(spacing: 0) {
                         scaleButton(icon: "chevron.left", help: "上一页") { pdfState.pdfView?.goToPreviousPage(nil) }
                             .disabled(pdfState.pageNumber <= 1)
@@ -240,7 +258,7 @@ struct ReadingArea: View {
                                 .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                                 .rotationEffect(.degrees(-90))
                         }.frame(width: ControlSpec.iconSize, height: ControlSpec.iconSize)
-                        Text(viewMode == .pdf ? String(format: "%.1f%%", activeProgress) : "\(Int(activeProgress.rounded()))%")
+                        Text("\(Int(activeProgress.rounded()))%")
                             .font(.system(size: 12, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(palette.gray700)
@@ -254,13 +272,16 @@ struct ReadingArea: View {
                 HStack(spacing: 0) {
                     scaleButton(icon: "minus", help: "缩小") { changeReadingScale(-1) }.keyboardShortcut("-")
                     if viewMode == .pdf {
-                        Button { wholePage.toggle() } label: {
-                            Text(wholePage ? "整页" : "\(Int((pdfZoom * 100).rounded()))%")
+                        Button {
+                            pdfZoom = 1
+                            LocalPrefs.setPdfZoom(1, paperId: paperId)
+                        } label: {
+                            Text("\(Int((pdfZoom * 100).rounded()))%")
                                 .frame(width: 48, height: ControlSpec.height).contentShape(Rectangle())
                         }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(wholePage ? palette.accent : palette.gray700)
-                            .help(wholePage ? "切换到连续滚动" : "显示完整单页")
-                            .accessibilityLabel(wholePage ? "切换到连续滚动" : "显示完整单页")
+                            .foregroundStyle(palette.gray700)
+                            .help("适合宽度")
+                            .accessibilityLabel("适合宽度")
                     } else {
                         Text("\(Int(readerStore.fontSize))").font(.system(size: 12, weight: .medium))
                             .monospacedDigit().foregroundStyle(palette.gray700).frame(width: 48)
@@ -323,6 +344,10 @@ struct ReadingArea: View {
 
     // MARK: actions
 
+    private func toggleLanguage() {
+        readerStore.setBilingualMode(readerStore.bilingualMode == .bilingual ? .original : .bilingual)
+    }
+
     private func toggleViewMode() {
         let next: ReaderViewMode = viewMode == .text ? .pdf : .text
         viewModeOverride = next
@@ -333,10 +358,8 @@ struct ReadingArea: View {
 
     private func changeReadingScale(_ direction: Int) {
         if viewMode == .pdf {
-            let base = wholePage ? pdfState.pageZoom : pdfZoom
-            wholePage = false
-            let next = base + Double(direction) * 0.1
-            let clamped = min(2.4, max(0.2, (next * 100).rounded() / 100))
+            let next = pdfZoom + Double(direction) * 0.1
+            let clamped = min(2.4, max(0.6, (next * 100).rounded() / 100))
             pdfZoom = clamped
             if !paperId.isEmpty { LocalPrefs.setPdfZoom(clamped, paperId: paperId) }
         } else {

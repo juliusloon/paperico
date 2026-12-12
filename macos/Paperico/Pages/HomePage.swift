@@ -76,7 +76,7 @@ struct ReadingSpotlight: View {
                 }
                 HStack(spacing: 12) {
                     Button("接着读", systemImage: "book") { router.go(.reader(paperId: paper.id)) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(LiquidActionButtonStyle(prominent: true, tint: palette.accent.mix(with: .black, ratio: 0.88)))
                     ProgressView(value: paper.readingProgress, total: 100).frame(maxWidth: 110)
                     Text("\(Int(paper.readingProgress.rounded()))%").monospacedDigit().foregroundStyle(.secondary)
                     if !compact || width >= 680 {
@@ -91,8 +91,7 @@ struct ReadingSpotlight: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(compact ? 16 : 22)
-        .background(LinearGradient(colors: [palette.accent.opacity(0.10), palette.accent.opacity(0.025)],
-            startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
+        .liquidPanel(cornerRadius: 24, tint: palette.accentFaint)
         .padding(.bottom, 12)
     }
 }

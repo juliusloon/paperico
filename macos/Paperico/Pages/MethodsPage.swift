@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Mirrors projects/MethodsPage.tsx — category sidebar, search, expandable method cards.
+/// Searchable method rows with their source locations always visible.
 /// 窄窗口沿用桌面侧栏轨道，展开后点击空白收回。
 struct MethodsPage: View {
     @Environment(\.palette) private var palette
@@ -187,6 +187,17 @@ struct MethodsPage: View {
         } catch { self.error = ApiFailure.wrap(error).localizedDescription }
     }
 
+    private func groupColor(_ id: String) -> Color {
+        palette.seriesColor(groups.firstIndex { $0.id == id } ?? -1)
+    }
+
+    private var groupSlices: [DistributionRing.Slice] {
+        let counts = categoryCounts
+        return groups.enumerated().map { index, group in
+            .init(id: index, label: group.name, count: counts[group.id] ?? 0, color: groupColor(group.id))
+        }
+    }
+
     // MARK: sidebar
 
     private var sidebar: some View {
@@ -215,28 +226,37 @@ struct MethodsPage: View {
                         onSave: { Task { await saveGroup() } }, onCancel: cancelGroupEdit)
                         .padding(.horizontal, 8).padding(.bottom, 6)
                 }
-                ScrollView {
-                    VStack(spacing: 2) {
-                        WorkspaceGroupRow(name: "全部方法", count: items.count, active: categoryFilter.isEmpty,
-                            onSelect: { selectCategory("") })
-                        ForEach(groups) { group in
-                            if renamingGroup == group.id {
-                                WorkspaceGroupEditor(name: $groupName, busy: groupBusy,
-                                    onSave: { Task { await saveGroup() } }, onCancel: cancelGroupEdit)
-                            } else {
-                                WorkspaceGroupRow(name: group.name, count: categoryCounts[group.id] ?? 0,
-                                    active: categoryFilter == group.id, color: MethodCategory.color(group.id, dark: palette.dark),
-                                    targeted: dropTarget == group.id, onSelect: { selectCategory(group.id) },
-                                    onRename: { cancelGroupEdit(); renamingGroup = group.id; groupName = group.name },
-                                    onDelete: { deletingGroup = group })
-                                #if os(macOS)
-                                .onDrop(of: [WorkspaceDragKind.methods.type], delegate: WorkspaceGroupDropDelegate(kind: .methods, target: $dropTarget, groupId: group.id) { ids in
-                                    Task { await move(ids, to: group.id) }
-                                })
-                                #endif
-                            }
+                GroupSidebarScroll {
+                    WorkspaceGroupRow(name: "全部方法", count: items.count, active: categoryFilter.isEmpty,
+                        onSelect: { selectCategory("") })
+                    ForEach(groups) { group in
+                        if renamingGroup == group.id {
+                            WorkspaceGroupEditor(name: $groupName, busy: groupBusy,
+                                onSave: { Task { await saveGroup() } }, onCancel: cancelGroupEdit)
+                        } else {
+                            WorkspaceGroupRow(name: group.name, count: categoryCounts[group.id] ?? 0,
+                                active: categoryFilter == group.id, color: groupColor(group.id),
+                                targeted: dropTarget == group.id, onSelect: { selectCategory(group.id) },
+                                onRename: { cancelGroupEdit(); renamingGroup = group.id; groupName = group.name },
+                                onDelete: { deletingGroup = group })
+                            #if os(macOS)
+                            .onDrop(of: [WorkspaceDragKind.methods.type], delegate: WorkspaceGroupDropDelegate(kind: .methods, target: $dropTarget, groupId: group.id) { ids in
+                                Task { await move(ids, to: group.id) }
+                            })
+                            #endif
                         }
-                    }.padding(8)
+                    }
+                } footer: {
+                    if !items.isEmpty {
+                        Divider().padding(9)
+                        Text("方法分布").font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                        DistributionRing(values: groupSlices, selected: groups.firstIndex { $0.id == categoryFilter },
+                                         total: items.count, unit: "个方法") { index in
+                            let id = groups[index].id
+                            selectCategory(categoryFilter == id ? "" : id)
+                        }.padding(.vertical, 10)
+                    }
                 }
             } else { Spacer(minLength: 0) }
         }.clipped().liquidPanel(elevated: true)
@@ -245,7 +265,7 @@ struct MethodsPage: View {
     // MARK: main
 
     private var mainColumn: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 12) {
             toolbar
             if selectionMode {
                 HStack(spacing: 8) {
@@ -259,29 +279,25 @@ struct MethodsPage: View {
                 }
                 .padding(10).liquidInset(cornerRadius: 14).padding(.horizontal, 10).padding(.bottom, 6)
             }
-            contentArea.mask { ScrollTitleFade() }
+            contentArea
         }
-        .liquidPanel(elevated: true)
+        .padding(.horizontal, containerWidth < 850 ? 8 : 18).trafficLightTopPadding(4)
     }
 
     private var toolbar: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("方法索引").font(PageTitleSpec.font).foregroundStyle(palette.gray900)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("方法索引").font(.system(size: 23, weight: .bold)).frame(minHeight: 38)
+            HStack {
+                ResearchSearch(text: $query, prompt: "搜索方法名称或定义")
+                PillIconMenu(title: "排序方法", icon: "arrow.up.arrow.down", selection: $sortMode,
+                    options: [("name", "首字母（A–Z）"), ("recent", "最近添加（新到旧）")], active: sortMode == "name")
             }
-            .padding(.leading, PageTitleSpec.listInset)
-            .frame(width: 128, alignment: .leading)
-            Spacer(minLength: 0)
-            PillIconMenu(title: "排序方法", icon: "arrow.up.arrow.down", selection: $sortMode,
-                options: [("name", "首字母（A–Z）"), ("recent", "最近添加（新到旧）")], active: sortMode == "name")
-            PillSearchField(text: $query, prompt: "搜索名称或定义") {
-                Task { await load() }
-            }
-
+            HStack {
+                Text("\(filteredItems.count) 个方法").monospacedDigit()
+                Spacer()
+                if !selectionMode { Button("多选") { selectionMode = true }.buttonStyle(.link) }
+            }.foregroundStyle(.secondary).font(.subheadline)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, PageTitleSpec.toolbarTopInset).padding(.bottom, 8)
-        .frame(minHeight: 56)
     }
 
     @ViewBuilder
@@ -292,7 +308,7 @@ struct MethodsPage: View {
                     ForEach(0..<8) { _ in Capsule().fill(.quaternary).frame(height: 14).padding(18) }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
             } else if filteredItems.isEmpty {
                 VStack(spacing: 12) {
                     Image.ic(Ic.layers).font(.system(size: 42)).foregroundStyle(palette.gray400.opacity(0.3))
@@ -304,7 +320,7 @@ struct MethodsPage: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(filteredItems) { item in
-                        MethodRow(item: item, groupName: groups.first { $0.id == item.category }?.name ?? MethodCategory.label(item.category), selected: selectedIds.contains(item.id), selectionMode: selectionMode,
+                        MethodRow(item: item, categoryColor: groupColor(item.category), groupName: groups.first { $0.id == item.category }?.name ?? MethodCategory.label(item.category), selected: selectedIds.contains(item.id), selectionMode: selectionMode,
                             editing: editingId == item.id, saving: saving,
                             onToggle: { toggleSelection(item.id) }, onEdit: { editingId = item.id },
                             onDelete: { deletingItem = item },
@@ -314,7 +330,7 @@ struct MethodsPage: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
             }
         }
     }
@@ -325,9 +341,9 @@ struct MethodsPage: View {
 struct MethodRow: View {
     @Environment(\.palette) private var palette
     @Environment(Router.self) private var router
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let item: MethodIndexItem
+    let categoryColor: Color
     let groupName: String
     let selected: Bool
     let selectionMode: Bool
@@ -340,49 +356,35 @@ struct MethodRow: View {
     let onCancel: () -> Void
     var dragIds: [String] = []
 
-    @State private var expanded = false
     @State private var hovered = false
     @State private var draftName = ""
     @State private var draftDefinition = ""
 
-    private var categoryColor: Color { MethodCategory.color(item.category, dark: palette.dark) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             if editing {
                 WorkspaceItemEditor(name: $draftName, namePrompt: "方法名称", detail: $draftDefinition,
                                     detailPrompt: "方法说明", busy: saving, onSave: save, onCancel: onCancel)
             } else {
-                HStack(spacing: 10) {
-                    if selectionMode {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(palette.accent)
-                    } else {
-                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                    }
-                    Circle().fill(categoryColor).frame(width: 8, height: 8)
-                    Text(item.name).font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.gray900).truncationMode(.tail)
-                        .frame(maxWidth: 240, alignment: .leading).layoutPriority(1)
-                    if !expanded {
-                        Text(item.definitionZh).font(.callout).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Text(groupName).font(.caption).foregroundStyle(categoryColor)
-                        .frame(maxWidth: 92, alignment: .trailing)
-                    Text("\(item.papers.count) 篇").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                        .fixedSize()
-                }.lineLimit(1).frame(minHeight: 28).contentShape(Rectangle())
-                    .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-                    .accessibilityAction { activate() }.help(item.name + " · " + item.definitionZh)
-            }
-            if expanded && !editing && !selectionMode {
-                Text(item.name).font(.headline).textSelection(.enabled)
-                if !item.definitionZh.isEmpty {
-                    Text(item.definitionZh).lineSpacing(4).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                if selectionMode {
+                    Button(action: onToggle) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    }.buttonStyle(.plain).foregroundStyle(palette.accent)
                 }
-                VStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Circle().fill(categoryColor).frame(width: 8, height: 8)
+                        Text(item.name).font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.gray900).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                    .workspaceDraggable(kind: .methods, ids: dragIds, title: item.name, subtitle: groupName,
+                                        enabled: true, palette: palette, onClick: { if selectionMode { onToggle() } })
+                    if !item.definitionZh.isEmpty && item.definitionZh != item.name {
+                        Text(item.definitionZh).font(.system(size: 13)).foregroundStyle(palette.gray600)
+                            .lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
                     ForEach(item.papers, id: \.paperId) { paper in
                         Button {
                             if let id = paper.blockIds.first {
@@ -390,45 +392,47 @@ struct MethodRow: View {
                             }
                             router.go(.reader(paperId: paper.paperId))
                         } label: {
-                            HStack(spacing: 8) {
-                                Text(paper.title).font(.system(size: 12.5)).lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text("\(paper.blockIds.count) 处").font(.system(size: 10))
-                            }
-                            .foregroundStyle(palette.accent).padding(.horizontal, 8).frame(minHeight: 34)
-                            .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: CornerRadius.chip))
-                        }.buttonStyle(.plain)
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text")
+                                Text(paper.title).lineLimit(1)
+                                if !paper.blockIds.isEmpty {
+                                    Text("·  \(paper.blockIds.count) 处").fixedSize().foregroundStyle(palette.gray500)
+                                }
+                            }.font(.system(size: 11.5)).foregroundStyle(palette.accent)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(paper.title).disabled(selectionMode)
                     }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 8) {
+                    if !selectionMode {
+                        Menu { actions } label: {
+                            Image(systemName: "ellipsis").frame(width: 30, height: 30).contentShape(Circle())
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                            .liquidTool().help("方法操作").accessibilityLabel("方法操作")
+                    }
+                    Text(groupName).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        .multilineTextAlignment(.trailing).frame(maxWidth: 102, alignment: .trailing)
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 11)
+        .padding(.horizontal, 8).padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected || editing ? palette.accentSoft : (hovered || expanded ? palette.accentFaint : .clear),
-                    in: RoundedRectangle(cornerRadius: 10))
+        .background(selected || editing ? palette.accentSoft : (hovered ? palette.accentFaint : .clear),
+                    in: RoundedRectangle(cornerRadius: 12))
         .overlay(alignment: .bottom) { Divider() }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .onTapGesture(perform: activate)
-        #if os(macOS)
-        .workspaceDraggable(kind: .methods, ids: dragIds, title: item.name, subtitle: groupName,
-                            enabled: !editing, palette: palette, dragHeight: expanded ? 48 : nil, onClick: activate)
-        #endif
-        .contextMenu {
-            Button(selected ? "取消选择" : "多选", systemImage: selected ? Ic.checkSquare : Ic.square, action: onToggle)
-                .disabled(editing)
-            Button("编辑条目", systemImage: Ic.pencil, action: onEdit).disabled(editing)
-            Button("删除条目", systemImage: Ic.trash, role: .destructive, action: onDelete).disabled(editing)
-        }
+        .contextMenu { actions }
         .onChange(of: editing) { _, active in
             if active { draftName = item.name; draftDefinition = item.definitionZh }
         }
     }
 
-    private func activate() {
-        guard !editing else { return }
-        if selectionMode { onToggle() }
-        else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { expanded.toggle() } }
+    @ViewBuilder private var actions: some View {
+        Button(selected ? "取消选择" : "多选", systemImage: selected ? Ic.checkSquare : Ic.square, action: onToggle)
+            .disabled(editing)
+        Button("编辑条目", systemImage: Ic.pencil, action: onEdit).disabled(editing)
+        Button("删除条目", systemImage: Ic.trash, role: .destructive, action: onDelete).disabled(editing)
     }
 
     private func save() {
