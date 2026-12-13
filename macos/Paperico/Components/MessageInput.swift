@@ -14,6 +14,7 @@ struct MessageInput: NSViewRepresentable {
     var fontWeight: NSFont.Weight = .regular
     var alignment: NSTextAlignment = .left
     var contentInset = NSSize(width: 2, height: 7)
+    var minHeight: CGFloat = 32
     var formatsMarkdown = false
     @Environment(\.palette) private var palette
 
@@ -22,13 +23,14 @@ struct MessageInput: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true; scroll.borderType = .noBorder
-        let view = InputTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 32))
-        view.minSize = NSSize(width: 0, height: 32)
+        let view = InputTextView(frame: NSRect(x: 0, y: 0, width: 280, height: minHeight))
+        view.minSize = NSSize(width: 0, height: minHeight)
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.containerSize = NSSize(width: 280, height: CGFloat.greatestFiniteMagnitude)
         view.isRichText = false; view.drawsBackground = false; view.isEditable = true
         view.isSelectable = true; view.allowsUndo = true
         view.textContainerInset = contentInset
+        view.minSize = NSSize(width: 0, height: minHeight)
         view.isVerticallyResizable = true; view.isHorizontallyResizable = false
         view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
@@ -41,39 +43,81 @@ struct MessageInput: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let c = context.coordinator; c.parent = self
         guard let view = c.view else { return }
-        view.font = .systemFont(ofSize: fontSize, weight: fontWeight)
-        view.formatBaseFont = .systemFont(ofSize: fontSize, weight: fontWeight)
-        view.alignment = alignment
-        view.textContainerInset = contentInset
-        view.formatsMarkdown = formatsMarkdown
-        view.isRichText = formatsMarkdown
-        view.formatHighlightColor = NSColor(palette.accentSoft)
-        view.updateFormatMonitor()
-        view.textColor = NSColor(palette.gray800); view.insertionPointColor = NSColor(palette.accent)
-        view.setAccessibilityLabel(placeholder)
-        view.placeholder = placeholder; view.placeholderColor = NSColor(palette.gray400)
+        view.wantsFocus = focused
         view.onSubmit = onSubmit; view.onCancel = onCancel; view.onRecall = onRecall
+
+        let nextStyle = Coordinator.AppliedStyle(
+            fontSize: fontSize,
+            fontWeight: fontWeight,
+            alignment: alignment,
+            contentInset: contentInset,
+            minHeight: minHeight,
+            formatsMarkdown: formatsMarkdown,
+            placeholder: placeholder,
+            isDark: palette.isDark,
+            accent: palette.accent,
+            gray800: palette.gray800,
+            gray400: palette.gray400,
+            accentSoft: palette.accentSoft
+        )
+        let styleChanged = c.appliedStyle != nextStyle
+        if styleChanged {
+            c.appliedStyle = nextStyle
+            view.font = .systemFont(ofSize: fontSize, weight: fontWeight)
+            view.formatBaseFont = .systemFont(ofSize: fontSize, weight: fontWeight)
+            view.alignment = alignment
+            view.textContainerInset = contentInset
+            view.minSize = NSSize(width: 0, height: minHeight)
+            view.formatsMarkdown = formatsMarkdown
+            view.isRichText = formatsMarkdown
+            view.formatHighlightColor = NSColor(palette.accentSoft)
+            view.updateFormatMonitor()
+            view.textColor = NSColor(palette.gray800); view.insertionPointColor = NSColor(palette.accent)
+            view.setAccessibilityLabel(placeholder)
+            view.placeholder = placeholder; view.placeholderColor = NSColor(palette.gray400)
+        }
+
+        var textChanged = false
         if view.string != text && !view.hasMarkedText() {
             let selected = view.selectedRange()
             view.string = text
             view.setSelectedRange(NSRange(location: min(selected.location, (text as NSString).length), length: 0))
             c.measure()
+            textChanged = true
         }
         if focused && view.window?.firstResponder !== view {
             DispatchQueue.main.async { [weak view] in
-                guard let view, c.parent.focused else { return }
-                view.window?.makeFirstResponder(view)
+                guard let view, view.wantsFocus, let window = view.window, window.firstResponder !== view else { return }
+                window.makeFirstResponder(view)
             }
         }
-        view.applyNoteFormatting()
-        view.needsDisplay = true
+        if styleChanged || textChanged {
+            view.applyNoteFormatting()
+            view.needsDisplay = true
+        }
     }
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         (scroll.documentView as? InputTextView)?.removeFormatMonitor()
     }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        struct AppliedStyle: Equatable {
+            let fontSize: CGFloat
+            let fontWeight: NSFont.Weight
+            let alignment: NSTextAlignment
+            let contentInset: NSSize
+            let minHeight: CGFloat
+            let formatsMarkdown: Bool
+            let placeholder: String
+            let isDark: Bool
+            let accent: Color
+            let gray800: Color
+            let gray400: Color
+            let accentSoft: Color
+        }
+
         var parent: MessageInput
         weak var view: InputTextView?
+        var appliedStyle: AppliedStyle?
         init(_ parent: MessageInput) { self.parent = parent }
         func textDidChange(_ notification: Notification) {
             guard let view else { return }
@@ -84,7 +128,7 @@ struct MessageInput: NSViewRepresentable {
         func measure() {
             guard let view, let layout = view.layoutManager, let container = view.textContainer else { return }
             layout.ensureLayout(for: container)
-            let height = min(110, max(32, ceil(layout.usedRect(for: container).height + 14)))
+            let height = min(110, max(parent.minHeight, ceil(layout.usedRect(for: container).height + parent.contentInset.height * 2)))
             DispatchQueue.main.async { [weak self] in if let self, self.parent.height != height { self.parent.height = height } }
         }
     }
@@ -97,11 +141,20 @@ struct MessageInput: NSViewRepresentable {
     var placeholder = ""
     var placeholderColor = NSColor.placeholderTextColor
     var formatsMarkdown = false
+    var wantsFocus = false
     var formatHighlightColor = NSColor.selectedTextBackgroundColor
     var formatBaseFont = NSFont.systemFont(ofSize: 14)
     private var styling = false
     private var formatMonitor: Any?
     override var mouseDownCanMoveWindow: Bool { false }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard wantsFocus, let window else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, self.wantsFocus, let window, window.firstResponder !== self else { return }
+            window.makeFirstResponder(self)
+        }
+    }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if format(event) { return true }
         return super.performKeyEquivalent(with: event)

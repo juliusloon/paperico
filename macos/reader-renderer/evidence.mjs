@@ -19,7 +19,7 @@ export function mountEvidence(rows, records, send) {
       button.dataset.index = String(index);
       button.textContent = record.label;
       button.title = record.title;
-      button.setAttribute('aria-label', (record.kind === 'molecule' ? '分子 ' : record.label + ' · ') + record.title);
+      button.setAttribute('aria-label', (record.kind === 'molecule' ? '分子 ' : record.kind === 'reaction' ? '反应 ' : record.label + ' · ') + record.title);
       button.addEventListener('click', () => send({type:'evidence', blockId, item: record.item,
         document: record.document, kind: record.kind}));
       groups.get(row).append(button);

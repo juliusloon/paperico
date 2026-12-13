@@ -45,6 +45,7 @@ final class AppModel {
                   let sources = try? await library.sourceDocuments(paperId: paperId),
                   let source = sources.first(where: { $0.role == .main }) else { return }
             _ = try? await chemistry.recommend(paperId: paperId, source: source)
+            chemistry.changeVersion += 1
         }
 
         mcpStore.onCredentialsRead = { [weak settingsStore] in
@@ -109,6 +110,9 @@ final class AppModel {
             await settingsStore.fetch()
             await services.chemistry.restore()
             await mcpStore.restore()
+            if CommandLine.arguments.contains("--synthesize-chemistry") || CommandLine.arguments.contains("--enrich-library") {
+                Task { await services.chemistry.enrichLibrary(includeMolecules: false, inferRelations: true) }
+            }
         } catch {
             startupError = ApiFailure.wrap(error).localizedDescription
         }

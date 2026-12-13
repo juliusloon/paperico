@@ -13,8 +13,6 @@ struct CitationInlineText: NSViewRepresentable {
     var mathSplitter = true
     var labels: [String: String] = [:]
     @Environment(\.palette) private var palette
-    @Environment(\.glassOpacity) private var glassOpacity
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeNSView(context: Context) -> CitationSurface { CitationSurface() }
     func updateNSView(_ view: CitationSurface, context: Context) { view.configure(self) }
@@ -45,7 +43,7 @@ struct CitationInlineText: NSViewRepresentable {
 
         fileprivate func configure(_ parent: CitationInlineText) {
             onCitation = parent.onCitation
-            let key = "\(parent.markdown)|\(parent.fontSize)|\(parent.baseWeight.rawValue)|\(parent.mathSplitter)|\(parent.validIds.sorted())|\(parent.labels.sorted { $0.key < $1.key }.map { $0.key + $0.value })|\(NSColor(parent.color))|\(NSColor(parent.palette.accent))|\(parent.palette.dark)|\(parent.glassOpacity)|\(parent.reduceTransparency)"
+            let key = "\(parent.markdown)|\(parent.fontSize)|\(parent.baseWeight.rawValue)|\(parent.mathSplitter)|\(parent.validIds.sorted())|\(parent.labels.sorted { $0.key < $1.key }.map { $0.key + $0.value })|\(NSColor(parent.color))|\(NSColor(parent.palette.accent))|\(parent.palette.dark)"
             guard signature != key else { return }
             signature = key
             buttons.forEach { $0.1.removeFromSuperview() }; buttons.removeAll()
@@ -63,31 +61,49 @@ struct CitationInlineText: NSViewRepresentable {
                 if intent.contains(.stronglyEmphasized) { traits.insert(.boldFontMask) }
                 if intent.contains(.emphasized) { traits.insert(.italicFontMask) }
                 if !traits.isEmpty { text.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: traits), range: range) }
-                if intent.contains(.code) { text.addAttribute(.backgroundColor, value: NSColor(parent.palette.gray100), range: range) }
+                if intent.contains(.code) { text.addAttribute(.backgroundColor, value: NSColor(parent.palette.inlineCodeSurface), range: range) }
             }
-            for match in ChatCitation.matches(in: text.string, validIds: parent.validIds).reversed() {
-                let intent = InlinePresentationIntent(rawValue: (text.attribute(.inlinePresentationIntent, at: match.range.location, effectiveRange: nil) as? NSNumber)?.uintValue ?? 0)
-                guard !intent.contains(.code), text.attribute(.link, at: match.range.location, effectiveRange: nil) == nil else { continue }
-                let label = parent.labels[match.blockId] ?? ("证据 " + (match.blockId.split(separator: "-").last.map(String.init) ?? match.blockId))
-                let width = (label as NSString).size(withAttributes: [.font:NSFont.systemFont(ofSize: 10)]).width + 33
-                let attachment = NSTextAttachment()
-                attachment.attachmentCell = CitationCell(size: NSSize(width: width, height: 24))
-                textView.citations[ObjectIdentifier(attachment)] = match.blockId
-                text.replaceCharacters(in: match.range, with: NSAttributedString(attachment: attachment))
+            let pillShape = RoundedRectangle(cornerRadius: CornerRadius.chip, style: .continuous)
+            let pillFontSize = max(9.5, round(parent.fontSize * 0.78))
+            let pillHeight = max(19, ceil(pillFontSize * 1.9))
+            let baselineOffset = round((font.capHeight - pillHeight) / 2)
+            var hostsByAttachment: [ObjectIdentifier: NSHostingView<AnyView>] = [:]
+            for group in ChatCitation.groups(in: text.string, validIds: parent.validIds).reversed() {
+                let intent = InlinePresentationIntent(rawValue: (text.attribute(.inlinePresentationIntent, at: group.range.location, effectiveRange: nil) as? NSNumber)?.uintValue ?? 0)
+                guard !intent.contains(.code), text.attribute(.link, at: group.range.location, effectiveRange: nil) == nil else { continue }
+                let replacement = NSMutableAttributedString()
+                for id in group.blockIds {
+                    let label = parent.labels[id] ?? ("证据 " + (id.split(separator: "-").last.map(String.init) ?? id))
+                    let button = Button { [weak self] in self?.onCitation?(id) } label: {
+                        Label(label, systemImage: "arrow.up.right")
+                            .font(.system(size: pillFontSize, weight: .medium))
+                            .foregroundStyle(parent.palette.accent)
+                            .padding(.horizontal, 7)
+                            .frame(height: pillHeight)
+                            .background(pillShape.fill(parent.palette.accentSoft))
+                            .overlay(pillShape.strokeBorder(parent.palette.accent.opacity(0.22), lineWidth: 0.5))
+                            .contentShape(pillShape)
+                    }.buttonStyle(.plain).accessibilityLabel("跳转到证据 " + id)
+                    let host = NSHostingView(rootView: AnyView(
+                        button
+                            .environment(\.palette, parent.palette)
+                            .environment(\.colorScheme, parent.palette.dark ? .dark : .light)
+                    ))
+                    let pillWidth = ceil(max(host.fittingSize.width, 28))
+                    let attachment = NSTextAttachment()
+                    attachment.attachmentCell = CitationCell(size: NSSize(width: pillWidth, height: pillHeight), baselineOffset: baselineOffset)
+                    let attachmentKey = ObjectIdentifier(attachment)
+                    hostsByAttachment[attachmentKey] = host
+                    textView.citations[attachmentKey] = id
+                    replacement.append(NSAttributedString(attachment: attachment))
+                }
+                text.replaceCharacters(in: group.range, with: replacement)
             }
             textView.textStorage?.setAttributedString(text)
             text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-                guard let attachment = value as? NSTextAttachment, let id = textView.citations[ObjectIdentifier(attachment)] else { return }
-                let button = Button { [weak self] in self?.onCitation?(id) } label: {
-                    Label(parent.labels[id] ?? ("证据 " + (id.split(separator: "-").last.map(String.init) ?? id)), systemImage: "arrow.up.right")
-                        .font(.system(size: 10)).foregroundStyle(parent.palette.accent)
-                        .padding(.horizontal, 7).padding(.vertical, 4)
-                        .liquidInset(cornerRadius: CornerRadius.chip, tint: parent.palette.accentFaint)
-                }.buttonStyle(.plain).accessibilityLabel("跳转到证据 " + id)
-                let host = NSHostingView(rootView: AnyView(button.environment(\.palette, parent.palette)
-                    .environment(\.glassOpacity,parent.glassOpacity)
-                    .environment(\.colorScheme,parent.palette.dark ? .dark : .light)))
-                addSubview(host); buttons.append((range,host))
+                guard let attachment = value as? NSTextAttachment,
+                      let host = hostsByAttachment[ObjectIdentifier(attachment)] else { return }
+                addSubview(host); buttons.append((range, host))
             }
             needsLayout = true
             invalidateIntrinsicContentSize()
@@ -114,11 +130,24 @@ struct CitationInlineText: NSViewRepresentable {
 
 private final class CitationCell: NSTextAttachmentCell {
     let size: NSSize
-    init(size: NSSize) { self.size = size; super.init(textCell: "") }
-    required init(coder: NSCoder) { size = coder.decodeSize(forKey: "citationSize"); super.init(coder: coder) }
-    override func encode(with coder: NSCoder) { super.encode(with: coder); coder.encode(size, forKey: "citationSize") }
+    let baselineOffset: CGFloat
+    init(size: NSSize, baselineOffset: CGFloat) {
+        self.size = size
+        self.baselineOffset = baselineOffset
+        super.init(textCell: "")
+    }
+    required init(coder: NSCoder) {
+        size = coder.decodeSize(forKey: "citationSize")
+        baselineOffset = coder.containsValue(forKey: "citationBaseline") ? CGFloat(coder.decodeDouble(forKey: "citationBaseline")) : -5
+        super.init(coder: coder)
+    }
+    override func encode(with coder: NSCoder) {
+        super.encode(with: coder)
+        coder.encode(size, forKey: "citationSize")
+        coder.encode(Double(baselineOffset), forKey: "citationBaseline")
+    }
     override func cellSize() -> NSSize { size }
-    override func cellBaselineOffset() -> NSPoint { NSPoint(x: 0, y: -5) }
+    override func cellBaselineOffset() -> NSPoint { NSPoint(x: 0, y: baselineOffset) }
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {}
 }
 

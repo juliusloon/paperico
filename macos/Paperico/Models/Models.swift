@@ -44,7 +44,7 @@ struct ProjectGroup: Codable, Hashable, Identifiable, Sendable {
         name = try values.decode(String.self, forKey: .name)
         description = try values.decode(String.self, forKey: .description)
         colorTag = try values.decode(String.self, forKey: .colorTag)
-        paperCount = try values.decode(Int.self, forKey: .paperCount)
+        paperCount = try values.decodeIfPresent(Int.self, forKey: .paperCount) ?? 0
         createdAt = try values.decode(String.self, forKey: .createdAt)
         kind = try values.decodeIfPresent(LiteratureCollectionKind.self, forKey: .kind) ?? .project
         parentId = try values.decodeIfPresent(String.self, forKey: .parentId)
@@ -317,6 +317,7 @@ struct Note: Codable, Hashable, Identifiable, Sendable {
     var markdownContent: String
     var createdAt: String
     var updatedAt: String
+    var isTruncated: Bool? = nil
 }
 
 // MARK: - Settings

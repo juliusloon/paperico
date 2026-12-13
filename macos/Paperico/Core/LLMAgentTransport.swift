@@ -88,6 +88,8 @@ extension LLMClient {
                         llmLog.debug("agent response: status=\(http.statusCode) model=\(llm.model, privacy: .public)")
                         guard (200..<300).contains(http.statusCode) else { throw errorResponse(statusCode: http.statusCode, body: try? await drainBody(bytes)) }
                         var receivedBytes = 0
+                        var accumulatedContent = ""
+                        var receivedReasoning = false
                         for try await line in bytes.lines {
                             try Task.checkCancellation()
                             receivedBytes += line.utf8.count + 1
@@ -97,16 +99,43 @@ extension LLMClient {
                             guard let data = text.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                             if json["error"] != nil { throw errorResponse(statusCode: http.statusCode, body: data) }
                             guard let choice = (json["choices"] as? [[String: Any]])?.first else { continue }
-                            for event in agentEvents(from: choice, streaming: true) { continuation.yield(event) }
-                            if choice["finish_reason"] as? String == "length" { throw LLMServiceError("模型输出达到 token 上限，已保留返回内容。") }
+                            if let delta = choice["delta"] as? [String: Any] {
+                                if let r = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String), !r.isEmpty {
+                                    receivedReasoning = true
+                                }
+                            }
+                            for event in agentEvents(from: choice, streaming: true) {
+                                if case .content(let part) = event { accumulatedContent += part }
+                                continuation.yield(event)
+                            }
+                            if choice["finish_reason"] as? String == "length" {
+                                throw LLMClient.lengthLimitError(
+                                    partialContent: accumulatedContent,
+                                    receivedReasoning: receivedReasoning,
+                                    maxTokens: llm.maxTokens
+                                )
+                            }
                         }
                         llmLog.debug("agent stream completed: model=\(llm.model, privacy: .public) receivedBytes=\(receivedBytes)")
                     } else {
                         let data = try await postCompletions(payload: payload, baseURL: llm.baseURL, apiKey: llm.apiKey, timeout: timeout, session: session, compatibilityRetries: false)
                         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                               let choice = (json["choices"] as? [[String: Any]])?.first else { throw LLMServiceError("模型服务响应中缺少 choices。") }
-                        for event in agentEvents(from: choice, streaming: false) { continuation.yield(event) }
-                        if choice["finish_reason"] as? String == "length" { throw LLMServiceError("模型输出达到 token 上限。") }
+                        let msg = choice["message"] as? [String: Any] ?? [:]
+                        let hasReasoning = ((msg["reasoning_content"] as? String)?.isEmpty == false)
+                            || ((msg["reasoning"] as? String)?.isEmpty == false)
+                        var accumulatedContent = ""
+                        for event in agentEvents(from: choice, streaming: false) {
+                            if case .content(let part) = event { accumulatedContent += part }
+                            continuation.yield(event)
+                        }
+                        if choice["finish_reason"] as? String == "length" {
+                            throw LLMClient.lengthLimitError(
+                                partialContent: accumulatedContent,
+                                receivedReasoning: hasReasoning,
+                                maxTokens: llm.maxTokens
+                            )
+                        }
                     }
                     try Task.checkCancellation()
                     continuation.finish()

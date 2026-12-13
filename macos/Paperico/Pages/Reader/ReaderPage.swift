@@ -6,7 +6,6 @@ struct ReaderPage: View {
 
     @Environment(\.palette) private var palette
     @Environment(\.containerWidth) private var containerWidth
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppServices.self) private var services
     @Environment(ReaderStore.self) private var readerStore
@@ -15,10 +14,10 @@ struct ReaderPage: View {
 
     @State private var leftWidth: CGFloat = LocalPrefs.leftWidth > 0 ? LocalPrefs.leftWidth : 250
     @State private var rightWidth: CGFloat = LocalPrefs.rightWidth > 0 ? LocalPrefs.rightWidth : 370
+    @State private var compactOutlineExpanded = false
     @State private var presentsHiddenPanels = false
     @State private var original: ChemicalSourcePreview?
     @State private var hideInspector = false
-    @State private var directoryRequest = 0
     @State private var destination = Router.Destination(tab: .overview)
     @State private var evidence: [ReaderEvidence] = []
     @State private var evidenceError = ""
@@ -43,6 +42,62 @@ struct ReaderPage: View {
     @State private var showWorkflow = false
 
     private var paperStatus: PaperStatus? { readerStore.paper?.paper.statusEnum }
+    private var canPresentInspector: Bool {
+        readerStore.paper?.paper.id == paperId && !readerStore.loading
+    }
+
+    private var isWideWindow: Bool { ReaderOutlineLayout.isWideWindow(containerWidth) }
+    private var readerCanToggleMargin: Bool { canPresentInspector }
+
+    private func isOutlineVisible(for shellWidth: CGFloat) -> Bool {
+        let inline = floatingPanelsFit(shellWidth) && !hideInspector
+        let readingWidth = shellWidth - (inline ? rightWidth + 24 : 0)
+        return ReaderOutlineLayout.isOutlineVisible(
+            shellWidth: shellWidth,
+            readingWidth: readingWidth,
+            leftPanelCollapsed: readerStore.leftPanelCollapsed,
+            compactOutlineExpanded: compactOutlineExpanded
+        )
+    }
+
+    private func toggleLeftPanel(shellWidth: CGFloat) {
+        let inline = floatingPanelsFit(shellWidth) && !hideInspector
+        let result = ReaderOutlineLayout.toggledState(
+            shellWidth: shellWidth,
+            inlineInspectorVisible: inline,
+            rightPanelFootprint: rightWidth + 24,
+            leftPanelCollapsed: readerStore.leftPanelCollapsed,
+            compactOutlineExpanded: compactOutlineExpanded
+        )
+        readerStore.leftPanelCollapsed = result.leftPanelCollapsed
+        compactOutlineExpanded = result.compactOutlineExpanded
+        if result.shouldHideInspector {
+            hideInspector = true
+        }
+        if result.shouldDismissInspectorOverlay {
+            presentsHiddenPanels = false
+        }
+        if result.shouldDismissDirectory, router.chrome.menuSection == .directory {
+            withAnimation(reduceMotion ? nil : LiquidMotion.menu) {
+                router.chrome.dismissMenu()
+            }
+        }
+        syncChrome()
+    }
+
+    private func syncChrome() {
+        let canToggle = readerCanToggleMargin
+        let outlineVisible = canPresentInspector && isOutlineVisible(for: containerWidth)
+        if router.chrome.readerCanToggleMargin != canToggle {
+            router.chrome.readerCanToggleMargin = canToggle
+        }
+        if router.chrome.readerOutlineVisible != outlineVisible {
+            router.chrome.readerOutlineVisible = outlineVisible
+        }
+        if router.chrome.readerInspectorOverlayVisible != presentsHiddenPanels {
+            router.chrome.readerInspectorOverlayVisible = presentsHiddenPanels
+        }
+    }
 
     var body: some View {
         Group {
@@ -71,26 +126,33 @@ struct ReaderPage: View {
         }
         .background(Color.clear)
         .environment(\.trafficLightClearance, 0)
-        .overlay(alignment: .bottomLeading) {
-            let inline = floatingPanelsFit(containerWidth) && !hideInspector
-            let readingWidth = containerWidth - (inline ? rightWidth + 24 : 0)
-            WorkspaceNav(collapsed: false, currentPaperId: paperId, includesDirectory: true,
-                         canToggleMargin: readingWidth >= LayoutBreakpoint.reader,
-                         surfaceScheme: colorScheme, directoryRequest: directoryRequest, hidden: presentsHiddenPanels)
-                .padding(14)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if (hideInspector || !floatingPanelsFit(containerWidth)) && !presentsHiddenPanels {
-                PillIconButton(title: "展开论文信息与问答", icon: Ic.messagesSquare) {
-                    hideInspector = false
-                    presentsHiddenPanels = !floatingPanelsFit(containerWidth)
-                }
-                .padding(14)
-            }
-        }
         .onAppear {
             destination = router.inspector
-            if destination.tab != .overview || router.inspector.showConversation { presentsHiddenPanels = !floatingPanelsFit(containerWidth) }
+            if canPresentInspector, (destination.tab != .overview || router.inspector.showConversation) {
+                presentsHiddenPanels = !floatingPanelsFit(containerWidth)
+            } else if !canPresentInspector {
+                presentsHiddenPanels = false
+            }
+            syncChrome()
+        }
+        .onChange(of: containerWidth) { oldWidth, newWidth in
+            if ReaderOutlineLayout.isWideWindow(oldWidth) != ReaderOutlineLayout.isWideWindow(newWidth) {
+                compactOutlineExpanded = false
+            }
+            syncChrome()
+        }
+        .onChange(of: hideInspector) { _, _ in syncChrome() }
+        .onChange(of: rightWidth) { _, _ in syncChrome() }
+        .onChange(of: presentsHiddenPanels) { _, _ in syncChrome() }
+        .onChange(of: canPresentInspector) { _, ready in
+            if !ready { presentsHiddenPanels = false }
+            syncChrome()
+        }
+        .onChange(of: readerStore.leftPanelCollapsed) { _, _ in syncChrome() }
+        .onChange(of: compactOutlineExpanded) { _, _ in syncChrome() }
+        .onChange(of: router.chrome.readerToggleMarginRequest) { _, _ in
+            guard canPresentInspector, readerStore.viewMode == .text else { return }
+            toggleLeftPanel(shellWidth: containerWidth)
         }
         .task(id: paperId) { await bootstrap() }
         .task(id: "\(refreshID)-\(services.chemistry.changeVersion)-\(readerStore.paper?.paper.id ?? "")-\(paperStatus?.rawValue ?? "")") {
@@ -99,6 +161,7 @@ struct ReaderPage: View {
                 let items = try await services.library.readerEvidence(paperId: paperId, blocks: detail.blocks)
                 guard !Task.isCancelled else { return }
                 evidence = items
+                router.chrome.readerChemistryEvidence = items
                 evidenceError = ""
             } catch {
                 if !Task.isCancelled { evidenceError = error.localizedDescription }
@@ -113,11 +176,21 @@ struct ReaderPage: View {
         }
     }
 
+    private func openChemistry(tab: Router.Inspector, workflow: Bool) {
+        original = nil
+        activeEvidence = nil
+        showWorkflow = workflow
+        destination = Router.Destination(tab: tab)
+        requestID = UUID()
+        hideInspector = false
+        presentsHiddenPanels = !floatingPanelsFit(containerWidth)
+    }
+
     private func selectEvidence(_ item: ReaderEvidence?, workflow: Bool = false) {
         original = nil
         activeEvidence = item.map(Focus.init)
         showWorkflow = workflow
-        destination = Router.Destination(tab: item.map { $0.kind == .molecule ? .molecules : .experiments }
+        destination = Router.Destination(tab: item.map { $0.kind == .molecule ? .molecules : .reactions }
                                             ?? (workflow ? .molecules : .overview),
                                          document: item?.document, item: item?.item)
         requestID = UUID()
@@ -126,6 +199,7 @@ struct ReaderPage: View {
     }
 
     private func bootstrap() async {
+        if !canPresentInspector { presentsHiddenPanels = false }
         chatStore.bind(to: paperId)
         LocalPrefs.lastPaperId = paperId
         let startedAt = ReaderPerf.start("reader.open(\(paperId))")
@@ -183,7 +257,7 @@ struct ReaderPage: View {
         .font(.system(size: 12))
         .foregroundStyle(palette.gray500)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.insetSurface)
+        .background(Color.clear)
     }
 
     // MARK: desktop shell
@@ -195,8 +269,15 @@ struct ReaderPage: View {
             // margins still leave room to dismiss without squeezing the chat.
             let drawerWidth = visible ? rightWidth : min(rightWidth, max(0, shell.size.width - 24))
             ZStack(alignment: .trailing) {
-                ReadingArea(toolsObscured: presentsHiddenPanels && !visible, leftWidth: $leftWidth,
-                            evidence: evidence, selectedEvidence: evidence.firstIndex { Focus($0) == activeEvidence } ?? -1,
+                ReadingArea(toolsObscured: presentsHiddenPanels && !visible,
+                            inspectorVisible: visible || presentsHiddenPanels,
+                            inspectorTab: destination.tab,
+                            leftWidth: $leftWidth,
+                            shellWidth: shell.size.width,
+                            outlineVisible: isOutlineVisible(for: shell.size.width),
+                            evidence: evidence,
+                            evidenceError: evidenceError,
+                            selectedEvidence: evidence.firstIndex { Focus($0) == activeEvidence } ?? -1,
                             onEvidence: { selectEvidence($0) },
                             onToggleInspector: {
                                 if floatingPanelsFit(shell.size.width) {
@@ -206,9 +287,17 @@ struct ReaderPage: View {
                                     hideInspector = false
                                     presentsHiddenPanels.toggle()
                                 }
+                            }, onToggleOutline: {
+                                toggleLeftPanel(shellWidth: shell.size.width)
                             }, onToggleDirectory: {
                                 presentsHiddenPanels = false
-                                directoryRequest += 1
+                                withAnimation(reduceMotion ? nil : LiquidMotion.menu) {
+                                    router.chrome.toggleMenu(.directory)
+                                }
+                            }, onOpenChemistry: { tab, workflow in
+                                openChemistry(tab: tab, workflow: workflow)
+                            }, onRefreshEvidence: {
+                                refreshID = UUID()
                             })
                     .environment(\.containerWidth, shell.size.width - (visible ? rightWidth + 24 : 0))
                     .disabled(original != nil)
@@ -222,9 +311,10 @@ struct ReaderPage: View {
                     .padding(.trailing, visible ? rightWidth + 24 : 0)
                     .accessibilityHidden(presentsHiddenPanels && !visible)
                 if !visible, presentsHiddenPanels {
-                    OutsideDismissArea(label: "收起论文信息与问答") { presentsHiddenPanels = false }
-                        .background(.black.opacity(0.08))
-                        .transition(.opacity)
+                    OutsideDismissArea(label: "收起论文信息与问答", dimOpacity: palette.dark ? 0.28 : 0.14) {
+                        presentsHiddenPanels = false
+                    }
+                    .transition(.opacity)
                 }
                 // Keep the card and chat state mounted when switching between inline and drawer presentation.
                 RightPanel(destination: $destination, requestID: requestID, workflow: showWorkflow,
@@ -239,7 +329,7 @@ struct ReaderPage: View {
                     original = value
                     presentsHiddenPanels = false
                 })
-                    .environment(\.drawerSurface, !visible && presentsHiddenPanels)
+                    .environment(\.drawerSurface, !visible)
                     .frame(width: drawerWidth)
                     .padding(.trailing, 12)
                     .padding(.top, 12)

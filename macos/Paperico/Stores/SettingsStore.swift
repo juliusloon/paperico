@@ -2,14 +2,7 @@ import Foundation
 import Observation
 
 // MARK: - SettingsStore(原生双 Key 配置)
-
-/// LLM 角色解析占位:当前单配置全角色共用;保留枚举以便未来按角色拆分。
-enum LLMRole {
-    case translation   // 翻译 + 实体抽取
-    case summary       // 逻辑链 + 摘要
-    case chat          // 对话
-    case notes         // 笔记合成
-}
+// `LLMRole` lives in `Core/PipelineSettings.swift` so `PapericoCore` can compile protocol contracts.
 
 struct LLMProfileConfig: Codable, Hashable, Sendable {
     var id: String = "primary"
@@ -21,6 +14,25 @@ struct LLMProfileConfig: Codable, Hashable, Sendable {
     var reasoningEffort: String = "medium"
     var streaming: Bool = true
     var supportsTools: Bool? = nil
+    var toolsProbeVersion: Int? = nil
+}
+
+struct LLMRoleOverride: Codable, Hashable, Sendable {
+    var baseUrl: String? = nil
+    var model: String? = nil
+    var temperature: Double? = nil
+    var maxTokens: Int? = nil
+    var reasoningEffort: String? = nil
+    var streaming: Bool? = nil
+
+    var isEmpty: Bool {
+        (baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && (model?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && temperature == nil
+            && maxTokens == nil
+            && (reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && streaming == nil
+    }
 }
 
 struct MinerUConfigCore: Codable, Hashable, Sendable {
@@ -40,8 +52,9 @@ struct ChemistryConfigCore: Codable, Sendable {
 /// `settings` 是为既有视图合成的 AppSettings DTO(掩码密钥 + 默认对话预设)。
 @MainActor
 @Observable
-final class SettingsStore {
+final class SettingsStore: PipelineSettingsProviding, ChemistrySettingsProviding {
     private(set) var llmProfile: LLMProfileConfig
+    private(set) var roleOverrides: [String: LLMRoleOverride] = [:]
     private(set) var mineruConfig: MinerUConfigCore
     private(set) var chemistryConfig: ChemistryConfigCore
 
@@ -53,6 +66,7 @@ final class SettingsStore {
     private var lockedAccounts: Set<KeychainStore.Account> = []
     private var credentialVersion: UInt = 0
     private var toolProbe: (base: String, model: String, key: String, supported: Bool?)?
+    private var activeCredentialRead: (id: UUID, allowInteraction: Bool, task: Task<Void, Never>)?
     private let credentials: CredentialStore
     private(set) var credentialError = ""
     var credentialsNeedAuthorization: Bool { !lockedAccounts.isEmpty }
@@ -64,16 +78,20 @@ final class SettingsStore {
 
     private let defaults: UserDefaults
     private static let llmKey = "paperico:llm-profile"
+    private static let roleOverridesKey = "paperico:llm-role-overrides"
     private static let mineruKey = "paperico:mineru-config"
     private static let chemistryKey = "paperico:chemistry-config"
     private static let mineruRevisionKey = "paperico:mineru-credential-revision"
+    private static let currentToolsProbeVersion = 2
 
     init(credentials: CredentialStore = .shared, defaults: UserDefaults = .standard) {
         self.credentials = credentials
         self.defaults = defaults
         llmProfile = Self.loadConfig(LLMProfileConfig.self, key: Self.llmKey, defaults: defaults) ?? LLMProfileConfig()
+        roleOverrides = Self.loadConfig([String: LLMRoleOverride].self, key: Self.roleOverridesKey, defaults: defaults) ?? [:]
         mineruConfig = Self.loadConfig(MinerUConfigCore.self, key: Self.mineruKey, defaults: defaults) ?? MinerUConfigCore()
         chemistryConfig = Self.loadConfig(ChemistryConfigCore.self, key: Self.chemistryKey, defaults: defaults) ?? ChemistryConfigCore()
+        migrateLegacyToolsProbeIfNeeded()
         settings = synthesized
     }
 
@@ -85,6 +103,11 @@ final class SettingsStore {
     private func persist() {
         if let data = try? JSONEncoder().encode(llmProfile) {
             defaults.set(data, forKey: Self.llmKey)
+        }
+        if roleOverrides.isEmpty {
+            defaults.removeObject(forKey: Self.roleOverridesKey)
+        } else if let data = try? JSONEncoder().encode(roleOverrides) {
+            defaults.set(data, forKey: Self.roleOverridesKey)
         }
         if let data = try? JSONEncoder().encode(mineruConfig) {
             defaults.set(data, forKey: Self.mineruKey)
@@ -163,28 +186,57 @@ final class SettingsStore {
         loading = true
         defer { loading = false }
         llmProfile = Self.loadConfig(LLMProfileConfig.self, key: Self.llmKey, defaults: defaults) ?? llmProfile
+        roleOverrides = Self.loadConfig([String: LLMRoleOverride].self, key: Self.roleOverridesKey, defaults: defaults) ?? roleOverrides
+        migrateLegacyToolsProbeIfNeeded()
         mineruConfig = Self.loadConfig(MinerUConfigCore.self, key: Self.mineruKey, defaults: defaults) ?? mineruConfig
         chemistryConfig = Self.loadConfig(ChemistryConfigCore.self, key: Self.chemistryKey, defaults: defaults) ?? chemistryConfig
         await readSavedCredentials()
     }
 
+    private func migrateLegacyToolsProbeIfNeeded() {
+        let version = llmProfile.toolsProbeVersion ?? 0
+        guard version < Self.currentToolsProbeVersion else { return }
+        if llmProfile.supportsTools == false {
+            llmProfile.supportsTools = nil
+        }
+        llmProfile.toolsProbeVersion = Self.currentToolsProbeVersion
+        persist()
+    }
+
     func readSavedCredentials(allowInteraction: Bool = false) async {
-        guard !readingCredentials else { return }
+        while let active = activeCredentialRead {
+            await active.task.value
+            if !allowInteraction || active.allowInteraction || !credentialsNeedAuthorization {
+                return
+            }
+        }
         readingCredentials = true
+        let readId = UUID()
         let version = credentialVersion
-        defer { readingCredentials = false }
-        let snapshot = await credentials.readAll(allowInteraction: allowInteraction)
-        guard version == credentialVersion else { return }
-        let llm = snapshot[.llmApiKey]
-        let mineru = snapshot[.mineruToken]
-        let chemistry = snapshot[.chemistryToken]
-        if !llm.needsAuthorization { llmCredential = llm.value }
-        if !mineru.needsAuthorization { mineruCredential = mineru.value }
-        if !chemistry.needsAuthorization { chemistryCredential = chemistry.value }
-        credentialError = snapshot.error
-        lockedAccounts = Set(KeychainStore.Account.allCases.filter { snapshot[$0].needsAuthorization })
-        settings = synthesized
-        onSettingsApplied?()
+        let credentials = self.credentials
+        let task = Task { @MainActor [weak self] in
+            let snapshot = await Task.detached {
+                await credentials.readAll(allowInteraction: allowInteraction)
+            }.value
+            guard let self else { return }
+            if self.activeCredentialRead?.id == readId {
+                self.activeCredentialRead = nil
+                self.readingCredentials = false
+            }
+            guard version == self.credentialVersion else { return }
+            let llm = snapshot[.llmApiKey]
+            let mineru = snapshot[.mineruToken]
+            let chemistry = snapshot[.chemistryToken]
+            if !llm.needsAuthorization { self.llmCredential = llm.value }
+            if !mineru.needsAuthorization { self.mineruCredential = mineru.value }
+            if !chemistry.needsAuthorization { self.chemistryCredential = chemistry.value }
+            self.credentialError = snapshot.error
+            self.lockedAccounts = Set(KeychainStore.Account.allCases.filter { snapshot[$0].needsAuthorization })
+            self.settings = self.synthesized
+            self.onSettingsApplied?()
+        }
+        activeCredentialRead = (readId, allowInteraction, task)
+        await task.value
     }
 
     /// 保存唯一 LLM 配置并分配给所有角色;Key 非空时写入 Keychain。
@@ -201,8 +253,9 @@ final class SettingsStore {
             lockedAccounts.remove(.llmApiKey)
         }
         let base = LLMClient.normalizeBaseURL(profile.baseUrl)
-        let probed = toolProbe.flatMap { $0.base == base && $0.model == profile.model && $0.key == llmCredential ? $0.supported : nil }
+        let matchingProbe = toolProbe.flatMap { $0.base == base && $0.model == profile.model && $0.key == llmCredential ? $0 : nil }
         let previous = LLMClient.normalizeBaseURL(llmProfile.baseUrl) == base && llmProfile.model == profile.model && profile.apiKey.isEmpty ? llmProfile.supportsTools : nil
+        let resolvedTools = matchingProbe != nil ? matchingProbe?.supported : previous
         llmProfile = LLMProfileConfig(
             id: profile.id ?? "primary",
             name: profile.name,
@@ -212,7 +265,8 @@ final class SettingsStore {
             maxTokens: profile.maxTokens ?? AnalysisEngine.defaultMaxTokens,
             reasoningEffort: profile.reasoningEffort ?? "medium",
             streaming: profile.streaming,
-            supportsTools: probed ?? previous
+            supportsTools: resolvedTools,
+            toolsProbeVersion: Self.currentToolsProbeVersion
         )
         persist()
         settings = synthesized
@@ -290,25 +344,68 @@ final class SettingsStore {
         persist()
     }
 
-    /// 遗留签名：`role` 目前被忽略，任何 role 都返回同一个 `llmProfile`。
-    /// 保留参数是为了调用点能表达意图（翻译 / 对话 / 笔记合成），
-    /// 将来支持按 role 分模型时在此实现回退链，而不是让 role 悄悄失效。
+    func roleOverride(for role: LLMRole) -> LLMRoleOverride? {
+        roleOverrides[role.rawValue]
+    }
+
+    func setRoleOverride(_ override: LLMRoleOverride?, for role: LLMRole) {
+        if let override, !override.isEmpty {
+            roleOverrides[role.rawValue] = override
+        } else {
+            roleOverrides.removeValue(forKey: role.rawValue)
+        }
+        persist()
+    }
+
+    /// 按 `LLMRole` 返回对应模型配置（优先应用分角色覆盖，否则回退主配置）；
+    /// 笔记合成固定钳位思考强度 <= `"low"`，避免浪费输出预算。
     func llmConfig(for role: LLMRole) -> AnalysisEngine.LLMConfig {
-        AnalysisEngine.LLMConfig(
-            baseURL: LLMClient.normalizeBaseURL(llmProfile.baseUrl),
+        let override = roleOverrides[role.rawValue]
+        let rawBase = override?.baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = LLMClient.normalizeBaseURL((rawBase?.isEmpty == false ? rawBase! : llmProfile.baseUrl))
+        let rawModel = override?.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (rawModel?.isEmpty == false ? rawModel! : llmProfile.model)
+        let temperature = override?.temperature ?? llmProfile.temperature
+        let maxTokens = override?.maxTokens ?? llmProfile.maxTokens
+        let streaming = override?.streaming ?? llmProfile.streaming
+        let baseEffort = (override?.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? override!.reasoningEffort!
+            : llmProfile.reasoningEffort
+        let effort: String
+        switch role {
+        case .notes:
+            let raw = baseEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            effort = (raw == "off" || raw == "none" || raw == "low") ? raw : "low"
+        case .translation, .summary, .chat:
+            effort = baseEffort
+        }
+        let matchesPrimary = (baseURL == LLMClient.normalizeBaseURL(llmProfile.baseUrl) && model == llmProfile.model)
+        return AnalysisEngine.LLMConfig(
+            baseURL: baseURL,
             apiKey: llmCredential,
-            model: llmProfile.model,
-            reasoningEffort: llmProfile.reasoningEffort,
-            temperature: llmProfile.temperature,
-            maxTokens: llmProfile.maxTokens,
-            streaming: llmProfile.streaming,
-            supportsTools: llmProfile.supportsTools
+            model: model,
+            reasoningEffort: effort,
+            temperature: temperature,
+            maxTokens: maxTokens,
+            streaming: streaming,
+            supportsTools: matchesPrimary ? llmProfile.supportsTools : nil
         )
     }
 
     func invalidateTools(for config: AnalysisEngine.LLMConfig) {
         guard config.baseURL == LLMClient.normalizeBaseURL(llmProfile.baseUrl), config.model == llmProfile.model, config.apiKey == llmCredential else { return }
-        llmProfile.supportsTools = nil; toolProbe = nil; persist()
+        llmProfile.supportsTools = nil
+        llmProfile.toolsProbeVersion = Self.currentToolsProbeVersion
+        toolProbe = nil
+        persist()
+    }
+
+    func updateToolsSupport(_ supported: Bool?, for config: AnalysisEngine.LLMConfig) {
+        guard config.baseURL == LLMClient.normalizeBaseURL(llmProfile.baseUrl), config.model == llmProfile.model, config.apiKey == llmCredential else { return }
+        llmProfile.supportsTools = supported
+        llmProfile.toolsProbeVersion = Self.currentToolsProbeVersion
+        toolProbe = (config.baseURL, config.model, config.apiKey, supported)
+        persist()
     }
 
     func mineruClientConfig() -> MinerUClient.Config {
@@ -333,7 +430,9 @@ final class SettingsStore {
             let key = apiKey.isEmpty ? llmCredential : apiKey
             toolProbe = (base, model, key, result.supportsTools)
             if base == LLMClient.normalizeBaseURL(llmProfile.baseUrl), model == llmProfile.model, key == llmCredential {
-                llmProfile.supportsTools = result.supportsTools; persist()
+                llmProfile.supportsTools = result.supportsTools
+                llmProfile.toolsProbeVersion = Self.currentToolsProbeVersion
+                persist()
             }
         }
         return TestConnectionResult(

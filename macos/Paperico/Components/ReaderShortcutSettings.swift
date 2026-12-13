@@ -51,33 +51,27 @@ struct ReaderShortcutSettings: View {
         let shortcuts = ReaderShortcuts(data: data)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("阅读器").font(.headline)
+                Text("阅读器")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.gray800)
                 Spacer()
-                Button("恢复默认") {
+                ToolbarButton(title: "恢复默认", disabled: data.isEmpty && recording == nil) {
                     recording = nil
                     warning = ""
                     data = Data()
-                }.buttonStyle(LiquidActionButtonStyle()).disabled(data.isEmpty && recording == nil)
+                }
             }
-            ForEach(ReaderAction.allCases, id: \.self) { action in
-                Divider()
-                HStack(spacing: 12) {
-                    Image(systemName: icon(action)).frame(width: 22).foregroundStyle(palette.accent)
-                    Text(action.title).font(.system(size: 14, weight: .medium))
-                    Spacer(minLength: 0)
-                    Button {
-                        warning = ""
-                        recording = recording == action ? nil : action
-                    } label: {
-                        Text(recording == action ? "请按组合键" : shortcuts[action].label)
-                            .font(.system(size: recording == action ? 12 : 15, weight: .medium))
-                            .frame(minWidth: 92)
-                    }.buttonStyle(LiquidActionButtonStyle(prominent: recording == action))
-                        .accessibilityLabel(action.title)
-                        .accessibilityValue(recording == action ? "正在录入" : shortcuts[action].label)
-                }.frame(minHeight: 42)
+            ForEach(Array(ReaderAction.allCases.enumerated()), id: \.element) { index, action in
+                if index > 0 { Divider() }
+                shortcutRow(action: action, shortcuts: shortcuts)
             }
-            if !warning.isEmpty { Text(warning).foregroundStyle(palette.danger) }
+            if !warning.isEmpty {
+                Text(warning)
+                    .font(.system(size: 12.5))
+                    .lineSpacing(4)
+                    .foregroundStyle(palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .background {
             if let recording {
@@ -85,6 +79,31 @@ struct ReaderShortcutSettings: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { recording = nil; warning = "" } }
+    }
+
+    @ViewBuilder
+    private func shortcutRow(action: ReaderAction, shortcuts: ReaderShortcuts) -> some View {
+        let isRecording = recording == action
+        let label = shortcuts[action].label
+        HStack(spacing: 12) {
+            Image(systemName: icon(action)).frame(width: 22).foregroundStyle(palette.accent)
+            Text(action.title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.gray800)
+            Spacer(minLength: 0)
+            Button {
+                warning = ""
+                recording = isRecording ? nil : action
+            } label: {
+                Text(isRecording ? "请按组合键" : label)
+                    .font(.system(size: isRecording ? 12 : 15, weight: .medium))
+                    .frame(minWidth: 92)
+                    .frame(height: 34)
+            }
+            .buttonStyle(LiquidActionButtonStyle(prominent: isRecording, verticalPadding: 0))
+            .accessibilityLabel(action.title)
+            .accessibilityValue(isRecording ? "正在录入" : label)
+        }.frame(minHeight: 42)
     }
 
     private func capture(_ event: NSEvent, for action: ReaderAction) -> Bool {

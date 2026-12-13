@@ -5,11 +5,16 @@ struct ChemicalReviewBadge: View {
     let state: ChemicalReviewState
 
     var body: some View {
+        let tint = state == .conflict ? palette.danger : (state == .accepted ? palette.success : palette.gray500)
         Label(state.label, systemImage: icon)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(state == .conflict ? palette.danger : palette.gray600)
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .liquidInset(cornerRadius: 10)
+            .background(tint.opacity(palette.dark ? 0.16 : 0.10), in: Capsule(style: .continuous))
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(tint.opacity(0.24), lineWidth: 0.5)
+            }
             .accessibilityLabel("核对状态，\(state.label)")
     }
 

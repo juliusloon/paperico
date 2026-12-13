@@ -348,5 +348,29 @@
       "type" : "object"
     },
     "name" : "get_notes"
+  },
+  {
+    "annotations" : {
+      "destructiveHint" : false,
+      "idempotentHint" : true,
+      "openWorldHint" : false,
+      "readOnlyHint" : true
+    },
+    "description" : "Read vetted chemical structures, descriptors, conflict flags and reactions from an active paper.",
+    "inputSchema" : {
+      "additionalProperties" : false,
+      "properties" : {
+        "paper_id" : {
+          "maxLength" : 512,
+          "minLength" : 1,
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "paper_id"
+      ],
+      "type" : "object"
+    },
+    "name" : "get_chemistry"
   }
 ]

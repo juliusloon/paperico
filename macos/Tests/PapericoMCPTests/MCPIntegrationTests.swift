@@ -75,13 +75,13 @@ final class MCPIntegrationTests: XCTestCase {
             let (_, listed) = try await send(endpoint, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
             let toolsResult = try XCTUnwrap(object(listed)["result"] as? [String: Any])
             let tools = try XCTUnwrap(toolsResult["tools"] as? [[String: Any]])
-            XCTAssertEqual(tools.count, 10)
+            XCTAssertEqual(tools.count, 11)
             for tool in tools { XCTAssertEqual((tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool, true) }
 
-            for name in ["list_papers", "search_library", "list_projects", "get_method_index", "search_methods", "get_paper", "get_blocks", "get_block", "get_figure", "get_notes"] {
+            for name in ["list_papers", "search_library", "list_projects", "get_method_index", "search_methods", "get_paper", "get_blocks", "get_block", "get_figure", "get_notes", "get_chemistry"] {
                 var args: [String: Any] = [:]
                 if name.hasPrefix("search") { args["query"] = "graph" }
-                if ["get_paper", "get_blocks", "get_block", "get_figure", "get_notes"].contains(name) { args["paper_id"] = paperId }
+                if ["get_paper", "get_blocks", "get_block", "get_figure", "get_notes", "get_chemistry"].contains(name) { args["paper_id"] = paperId }
                 if ["get_block", "get_figure"].contains(name) { args["block_id"] = block.id }
                 let (status, data) = try await send(endpoint, call(name, arguments: args))
                 XCTAssertEqual(status, 200, name)
@@ -95,8 +95,8 @@ final class MCPIntegrationTests: XCTestCase {
             }
             let (_, resources) = try await send(endpoint, ["jsonrpc": "2.0", "id": 3, "method": "resources/list"])
             let resourceResult = try XCTUnwrap(object(resources)["result"] as? [String: Any])
-            XCTAssertEqual((resourceResult["resources"] as? [Any])?.count, 5)
-            for kind in ["metadata", "brief", "blocks", "chat", "notes"] {
+            XCTAssertEqual((resourceResult["resources"] as? [Any])?.count, 6)
+            for kind in ["metadata", "brief", "blocks", "chat", "notes", "chemistry"] {
                 let (_, data) = try await send(endpoint, ["jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": ["uri": "paperico://paper/\(paperId)/\(kind)"]])
                 XCTAssertNotNil(try object(data)["result"], kind)
             }
@@ -145,7 +145,7 @@ final class MCPIntegrationTests: XCTestCase {
         try await library.writeBlocks(paperId: paperId, blocks: [unsafe])
         do { _ = try await library.automationQuery("get_figure", arguments: args); XCTFail("Must reject files outside this paper's images") } catch { }
         try await library.deletePaper(id: paperId)
-        for name in ["get_paper", "get_block", "get_figure", "get_notes", "resource_blocks", "resource_chat", "resource_notes"] {
+        for name in ["get_paper", "get_block", "get_figure", "get_notes", "get_chemistry", "resource_blocks", "resource_chat", "resource_notes", "resource_chemistry"] {
             do { _ = try await library.automationQuery(name, arguments: args); XCTFail("Trashed paper must be hidden: \(name)") } catch { }
         }
         let traversal = try JSONSerialization.data(withJSONObject: ["paper_id": "../outside"])
@@ -184,12 +184,12 @@ final class MCPIntegrationTests: XCTestCase {
             let initialization = try await client.connect(transport: transport)
             XCTAssertNotNil(initialization.capabilities.tools)
             let (tools, _) = try await client.listTools()
-            XCTAssertEqual(tools.count, 10)
+            XCTAssertEqual(tools.count, 11)
             let (content, error) = try await client.callTool(name: "get_paper", arguments: ["paper_id": .string(paperId)])
             XCTAssertEqual(error, false)
             XCTAssertFalse(content.isEmpty)
             let (resources, _) = try await client.listResources()
-            XCTAssertEqual(resources.count, 5)
+            XCTAssertEqual(resources.count, 6)
             let blocks = try await client.readResource(uri: "paperico://paper/\(paperId)/blocks")
             XCTAssertEqual(blocks.count, 1)
             await client.disconnect()
@@ -317,5 +317,37 @@ final class MCPIntegrationTests: XCTestCase {
             print(text)
         } catch { await server.stop(); throw error }
         await server.stop()
+    }
+
+    func testGetChemistryFiltersRejectedMoleculesAndSurfacesConflicts() async throws {
+        let (library, paperId, _) = try await fixture()
+        let sources = try await library.sourceDocuments(paperId: paperId)
+        let source = try XCTUnwrap(sources.first)
+        let ev1 = SourceEvidence(id: "ev-1", paperId: paperId, documentId: source.id, documentRevision: source.revision,
+                                 region: try EvidenceRegion(pageIndex: 0, bounds: [0.1, 0.1, 0.2, 0.2]),
+                                 quote: "Fig 1", quoteHash: "qh1")
+        let okMol = MoleculeOccurrence(id: "mol-ok", documentId: source.id, documentRevision: source.revision,
+                                       providerJobId: "job1", label: "1a", smilesExpanded: "c1ccccc1",
+                                       smilesUnexpanded: "c1ccccc1", molBlock: "", evidenceId: ev1.id, reviewState: .accepted)
+        let conflictMol = MoleculeOccurrence(id: "mol-conflict", documentId: source.id, documentRevision: source.revision,
+                                             providerJobId: "job1", label: "1b", smilesExpanded: "C1CCCCC1",
+                                             smilesUnexpanded: "C:C", molBlock: "", evidenceId: ev1.id,
+                                             reviewState: .conflict, structureConflict: "aromaticity_mismatch")
+        let rejectedMol = MoleculeOccurrence(id: "mol-rejected", documentId: source.id, documentRevision: source.revision,
+                                             providerJobId: "job1", label: "bad", smilesExpanded: "CC",
+                                             smilesUnexpanded: "CC", molBlock: "", evidenceId: ev1.id, reviewState: .rejected)
+        let revision = ChemistryRevision(id: "rev1", documentId: source.id, documentRevision: source.revision,
+                                         providerJobId: "job1", molecules: [okMol, conflictMol, rejectedMol],
+                                         reactions: [], experiments: [], evidence: [ev1],
+                                         createdAt: PaperLibrary.now())
+        try await library.saveChemistryRevision(revision, rawData: Data("{}".utf8), paperId: paperId)
+
+        let args = try JSONSerialization.data(withJSONObject: ["paper_id": paperId])
+        let output = try await library.automationQuery("get_chemistry", arguments: args)
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: output.json) as? [String: Any])
+        let mols = try XCTUnwrap(decoded["molecules"] as? [[String: Any]])
+        XCTAssertEqual(decoded["conflict_count"] as? Int, 1)
+        XCTAssertEqual(Set(mols.compactMap { $0["id"] as? String }), ["mol-ok", "mol-conflict"])
+        XCTAssertFalse(mols.contains { ($0["id"] as? String) == "mol-rejected" })
     }
 }

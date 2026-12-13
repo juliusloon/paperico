@@ -21,6 +21,17 @@ struct ChemistryScope: Codable, Hashable, Sendable {
     var credentialRevision: String
     var taskType: ChemClient.TaskType? = nil
     var cropBounds: [Double]? = nil
+
+    /// Semantic equivalence across repeated PDF exports whose `dataRepresentation()` timestamps change `payloadHash`.
+    func matchesRequest(_ other: ChemistryScope) -> Bool {
+        documentId == other.documentId &&
+        documentRevision == other.documentRevision &&
+        originalPages == other.originalPages &&
+        serviceOrigin == other.serviceOrigin &&
+        credentialRevision == other.credentialRevision &&
+        (taskType ?? .pdf) == (other.taskType ?? .pdf) &&
+        cropBounds == other.cropBounds
+    }
 }
 
 struct ChemistryConsent: Codable, Sendable {
@@ -28,6 +39,34 @@ struct ChemistryConsent: Codable, Sendable {
     var scope: ChemistryScope
     var enrichExperiments: Bool
     var confirmedAt: String
+    var useVLMFallback: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, scope, enrichExperiments, confirmedAt, useVLMFallback
+    }
+
+    private enum AltCodingKeys: String, CodingKey {
+        case useVlmFallback
+    }
+
+    init(id: String, scope: ChemistryScope, enrichExperiments: Bool, confirmedAt: String, useVLMFallback: Bool? = nil) {
+        self.id = id
+        self.scope = scope
+        self.enrichExperiments = enrichExperiments
+        self.confirmedAt = confirmedAt
+        self.useVLMFallback = useVLMFallback
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let alt = try decoder.container(keyedBy: AltCodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        scope = try container.decode(ChemistryScope.self, forKey: .scope)
+        enrichExperiments = try container.decode(Bool.self, forKey: .enrichExperiments)
+        confirmedAt = try container.decode(String.self, forKey: .confirmedAt)
+        useVLMFallback = try container.decodeIfPresent(Bool.self, forKey: .useVLMFallback)
+            ?? (try alt.decodeIfPresent(Bool.self, forKey: .useVlmFallback))
+    }
 }
 
 struct ChemistryJob: Codable, Identifiable, Sendable {
@@ -75,25 +114,65 @@ struct ChemistryJob: Codable, Identifiable, Sendable {
     var updatedAt: String
 }
 
-struct PaperExperiment: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable { case chemical, computational }
+struct ReactionParticipantLink: Codable, Hashable, Identifiable, Sendable {
+    enum Role: String, Codable, CaseIterable, Sendable {
+        case reactant, product, catalyst, ligand, reagent, solvent, additive
+        var label: String {
+            switch self {
+            case .reactant: return "底物"
+            case .product: return "产物"
+            case .catalyst: return "催化剂"
+            case .ligand: return "配体"
+            case .reagent: return "试剂"
+            case .solvent: return "溶剂"
+            case .additive: return "添加剂"
+            }
+        }
+    }
     var id: String
-    var title: String
-    var kind: Kind
-    var description: String
-    var conditions: [String: String]
-    var outcomes: [String: String]
-    var blockIds: [String]
-    var moleculeIds: [String]
-    var reaction: String?
-    var reviewState: ChemicalReviewState
+    var moleculeId: String?
+    var label: String
+    var name: String? = nil
+    var role: Role
+    var stoichiometry: String? = nil
 }
 
-struct PaperExperimentAnalysis: Codable, Sendable {
+enum ReactionDirection: String, Codable, CaseIterable, Sendable {
+    case synthesis, retrosynthesis
+}
+
+struct ChemicalReaction: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var reactionType: String
+    var summary: String
+    var participants: [ReactionParticipantLink]
+    var conditions: [String: String]
+    var yieldText: String? = nil
+    var selectivityText: String? = nil
+    var procedureSummary: String? = nil
+    var reactionSmiles: String? = nil
+    var pageIndices: [Int] = []
+    var blockIds: [String]
+    var reviewState: ChemicalReviewState = .unreviewed
+    var direction: ReactionDirection? = nil
+    var routeId: String? = nil
+    var stepOrder: Int? = nil
+    var previousReactionIds: [String]? = nil
+    var modelRank: Int? = nil
+    var confidenceText: String? = nil
+    var unverifiedConditions: [String]? = nil
+
+    var linkedMoleculeIds: [String] {
+        Array(Set(participants.compactMap(\.moleculeId))).sorted()
+    }
+}
+
+struct PaperReactionAnalysis: Codable, Sendable {
     var documentId: String
     var documentRevision: String
     var model: String
-    var experiments: [PaperExperiment]
+    var reactions: [ChemicalReaction]
     var createdAt: String
 }
 
@@ -119,6 +198,7 @@ struct LiteratureRelation: Codable, Identifiable, Hashable, Sendable {
     var toBlockIds: [String]
     var inferred: Bool
     var reviewState: ChemicalReviewState
+    var metadata: [String: String]? = nil
 }
 
 enum ChemistryPageSelection {

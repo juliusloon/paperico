@@ -144,7 +144,7 @@ struct ReadOnlyService: Sendable {
         let next_offset: Int?
     }
 
-    static let resourceKinds = ["metadata", "brief", "blocks", "chat", "notes"]
+    static let resourceKinds = ["metadata", "brief", "blocks", "chat", "notes", "chemistry"]
     private static let string: Value = ["type": "string", "minLength": 1, "maxLength": 512]
     private static let paging: [String: Value] = [
         "offset": ["type": "integer", "minimum": 0],
@@ -163,7 +163,8 @@ struct ReadOnlyService: Sendable {
         tool("list_projects", "List project groups with paper counts.", paging),
         tool("get_method_index", "Read cross-paper method index and cited block IDs.", methodFilters.merging(paging) { $1 }),
         tool("search_methods", "Search method names with optional project/category filters.", methodFilters.merging(paging) { $1 }, ["query"]),
-        tool("get_notes", "Read existing notes without generating or changing them.", paging.merging(["paper_id": string]) { $1 }, ["paper_id"])
+        tool("get_notes", "Read existing notes without generating or changing them.", paging.merging(["paper_id": string]) { $1 }, ["paper_id"]),
+        tool("get_chemistry", "Read vetted chemical structures, descriptors, conflict flags and reactions from an active paper.", ["paper_id": string], ["paper_id"])
     ]
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Value], _ required: [String] = []) -> Tool {

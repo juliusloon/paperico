@@ -17,10 +17,14 @@ extension PaperLibrary {
         }
     }
 
-    /// Register exact, fully specified structures before publishing occurrence references.
+    /// Register computable structures by canonical SMILES before publishing occurrence references.
     func registerChemicalStructure(_ structure: ChemicalStructure) throws -> MoleculeEntity? {
-        guard structure.computable, let canonical = structure.canonicalSmiles,
-              structure.unspecifiedStereoCenters == 0 else { return nil }
+        guard structure.computable,
+              structure.isMultiCoreMixture != true,
+              structure.hasPlaceholderAtom != true,
+              structure.structureConflict == nil,
+              let canonical = structure.canonicalSmiles,
+              !canonical.isEmpty else { return nil }
         let file = dataRoot.appendingPathComponent("knowledge/entities.json")
         var entities: [MoleculeEntity] = try LibraryFiles.readJSON(file, decoder: chemistryDecoder()) ?? []
         if let existing = entities.first(where: {
@@ -59,7 +63,7 @@ extension PaperLibrary {
         try saveChemistryRevision(revision, rawData: raw, paperId: paperId)
     }
 
-    func setMoleculeIdentity(paperId: String, occurrenceId: String, label: String, name: String) throws {
+    func setMoleculeIdentity(paperId: String, occurrenceId: String, label: String, name: String, origin: ChemicalFieldOrigin = .manual) throws {
         guard label.count <= 200, name.count <= 500,
               var revision = try chemistryRevisions(paperId: paperId).first(where: { $0.molecules.contains { $0.id == occurrenceId } }),
               let index = revision.molecules.firstIndex(where: { $0.id == occurrenceId }) else { throw PipelineError("分子标识无效。") }
@@ -67,11 +71,78 @@ extension PaperLibrary {
         revision.id = UUID().uuidString.lowercased()
         revision.createdAt = Self.now()
         revision.molecules[index].label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        revision.molecules[index].labelOrigin = .manual
+        revision.molecules[index].labelOrigin = origin
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        revision.molecules[index].name = value.isEmpty ? nil : ChemicalField(value: value, rawValue: value, origin: .manual,
+        revision.molecules[index].name = value.isEmpty ? nil : ChemicalField(value: value, rawValue: value, origin: origin,
             evidenceIds: [revision.molecules[index].evidenceId])
         revision.molecules[index].reviewState = .unreviewed
+        try saveChemistryRevision(revision, rawData: raw, paperId: paperId)
+    }
+
+    func splitMoleculeOccurrence(paperId: String, occurrenceId: String, keptSmiles: String, structure: ChemicalStructure) throws {
+        guard structure.computable,
+              let canonical = structure.canonicalSmiles,
+              !canonical.isEmpty,
+              var revision = try chemistryRevisions(paperId: paperId).first(where: { $0.molecules.contains { $0.id == occurrenceId } }),
+              let index = revision.molecules.firstIndex(where: { $0.id == occurrenceId }) else {
+            throw PipelineError("无法将多片段分子拆分为有效的单一结构。")
+        }
+        let raw = try Data(contentsOf: paperDir(paperId).appendingPathComponent("chem/revisions/\(revision.id)/raw.json"))
+        let entity = try registerChemicalStructure(structure)
+        revision.id = UUID().uuidString.lowercased()
+        revision.createdAt = Self.now()
+        revision.molecules[index].smilesExpanded = keptSmiles
+        revision.molecules[index].molBlock = structure.molBlock ?? revision.molecules[index].molBlock
+        revision.molecules[index].computedStructure = structure
+        revision.molecules[index].entityId = entity?.id
+        revision.molecules[index].entityRevision = entity?.revision
+        revision.molecules[index].reviewState = .unreviewed
+        revision.molecules[index].structureSource = "manual_split"
+        revision.molecules[index].structureConflict = nil
+        revision.molecules[index].fragmentCount = structure.fragmentCount ?? 1
+        revision.molecules[index].isMultiCoreMixture = false
+        revision.molecules[index].parentCanonicalSmiles = structure.parentCanonicalSmiles
+        revision.molecules[index].parentInchiKey = structure.parentInchiKey
+        revision.molecules[index].hasPlaceholderAtom = structure.hasPlaceholderAtom
+        try saveChemistryRevision(revision, rawData: raw, paperId: paperId)
+    }
+
+    func applyMoleculeEnrichments(paperId: String, documentId: String,
+                                  enrichments: [ChemistryAnalysis.MoleculeEnrichment]) throws {
+        guard !enrichments.isEmpty,
+              var revision = try chemistryRevisions(paperId: paperId).first(where: { $0.documentId == documentId }) else { return }
+        let raw = try Data(contentsOf: paperDir(paperId).appendingPathComponent("chem/revisions/\(revision.id)/raw.json"))
+        let byId = Dictionary(enrichments.map { ($0.moleculeId, $0) }, uniquingKeysWith: { _, latest in latest })
+        var changed = false
+        for index in revision.molecules.indices {
+            guard let item = byId[revision.molecules[index].id] else { continue }
+            if let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+               revision.molecules[index].name?.origin != .manual {
+                revision.molecules[index].name = ChemicalField(
+                    value: name, rawValue: name, origin: .model,
+                    evidenceIds: [revision.molecules[index].evidenceId]
+                )
+                changed = true
+            }
+            if let role = item.role?.trimmingCharacters(in: .whitespacesAndNewlines), !role.isEmpty {
+                revision.molecules[index].role = role
+                changed = true
+            }
+            if let handling = item.experimentalHandling?.trimmingCharacters(in: .whitespacesAndNewlines), !handling.isEmpty {
+                revision.molecules[index].experimentalHandling = ChemicalField(
+                    value: handling, rawValue: handling, origin: .model,
+                    evidenceIds: [revision.molecules[index].evidenceId]
+                )
+                changed = true
+            }
+            if !item.blockIds.isEmpty {
+                revision.molecules[index].handlingBlockIds = item.blockIds
+                changed = true
+            }
+        }
+        guard changed else { return }
+        revision.id = UUID().uuidString.lowercased()
+        revision.createdAt = Self.now()
         try saveChemistryRevision(revision, rawData: raw, paperId: paperId)
     }
 
@@ -109,16 +180,16 @@ extension PaperLibrary {
         var current: [String: String] = try LibraryFiles.readJSON(pointer, decoder: chemistryDecoder()) ?? [:]
         current[document.id] = revision.id
         try LibraryFiles.writeJSON(current, to: pointer, encoder: chemistryEncoder())
-        if var analysis = try experimentAnalysis(paperId: paperId, documentId: document.id) {
+        if var analysis = try reactionAnalysis(paperId: paperId, documentId: document.id) {
             let available = Set(revision.molecules.map(\.id))
             var changed = false
-            for index in analysis.experiments.indices {
-                if !Set(analysis.experiments[index].moleculeIds).isSubset(of: available) {
-                    analysis.experiments[index].reviewState = .stale
+            for index in analysis.reactions.indices {
+                if !Set(analysis.reactions[index].linkedMoleculeIds).isSubset(of: available) {
+                    analysis.reactions[index].reviewState = .stale
                     changed = true
                 }
             }
-            if changed { try saveExperimentAnalysis(analysis, paperId: paperId) }
+            if changed { try saveReactionAnalysis(analysis, paperId: paperId) }
         }
     }
 

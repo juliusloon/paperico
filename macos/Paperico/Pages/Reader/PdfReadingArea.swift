@@ -140,6 +140,7 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
     private var lastFocusToken = 0
     private var restoringProgress = false
     private var progressScheduled = false
+    private var loadGeneration = UUID()
 
     func attach(_ view: PDFView, shared: SharedPdfState, onZoomChange: @escaping (Double) -> Void,
                 onProgressChange: @escaping (Double) -> Void) {
@@ -212,6 +213,8 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
     func loadPaperIfNeeded(paperId: String, layout: LibraryLayout) {
         guard loadedPaperId != paperId else { return }
         loadedPaperId = paperId
+        let generation = UUID()
+        loadGeneration = generation
         shared?.loaded = false
         shared?.failed = false
         shared?.clearSelection()
@@ -221,18 +224,26 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
             let document = await Task.detached(priority: .userInitiated) {
                 PDFDocument(url: url)
             }.value
-            guard let self, let pdfView = self.pdfView, self.loadedPaperId == paperId else { return }
+            guard let self, let pdfView = self.pdfView,
+                  self.loadGeneration == generation,
+                  self.loadedPaperId == paperId else { return }
             if let document {
                 pdfView.document = document
                 self.shared?.loaded = true
                 self.shared?.failed = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                    self?.baseFitFactor = pdfView.scaleFactorForSizeToFit
-                    self?.applyZoom()
-                    self?.restoreProgress()
-                    self?.restoringProgress = false
-                    self?.scheduleProgress()
-                    self?.processPendingFocus()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak pdfView, weak document] in
+                    guard let self,
+                          self.loadGeneration == generation,
+                          self.loadedPaperId == paperId,
+                          let pdfView,
+                          let document,
+                          pdfView.document === document else { return }
+                    self.baseFitFactor = pdfView.scaleFactorForSizeToFit
+                    self.applyZoom()
+                    self.restoreProgress()
+                    self.restoringProgress = false
+                    self.scheduleProgress()
+                    self.processPendingFocus()
                 }
             } else {
                 self.shared?.loaded = false
@@ -440,6 +451,17 @@ final class PdfCoordinatorBase: NSObject, PDFViewDelegate {
 
     deinit {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
+        #if os(macOS)
+        let monitor = selectionMonitor
+        let window = selectionWindow
+        let saved = savedBackgroundDragging
+        if monitor != nil || window != nil {
+            DispatchQueue.main.async {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                window?.isMovableByWindowBackground = saved
+            }
+        }
+        #endif
     }
 }
 

@@ -18,10 +18,19 @@ struct PaperDocumentView: View {
     let progress: Double
     let pendingTarget: String?
     let centered: Bool
+    var bodyEditMode = false
+    var editBlocks: [Block] = []
+    var editRevision = 0
+    var selectedEditBlockIds: [String] = []
+    var onBodyEditSelect: ([String], EditableBlockField?) -> Void = { _, _ in }
+    var onBodyEditDraft: (String, EditableBlockField, String) -> Void = { _, _, _ in }
+    var onBodyEditCommit: (String, EditableBlockField, String) -> Void = { _, _, _ in }
+    var onBodyEditFocus: (Bool) -> Void = { _ in }
     let onProgress: (Double, String) -> Void
     let onAttach: (AttachedContext) -> Void
     let onJump: (String) -> Void
     @Environment(\.palette) private var palette
+    @Environment(\.backgroundOpacity) private var backgroundOpacity
     @Environment(\.glassOpacity) private var glassOpacity
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -31,6 +40,17 @@ struct PaperDocumentView: View {
     var body: some View {
         GeometryReader { geometry in
             PaperWebSurface(document: self, selectionState: selectionState)
+                .overlay(alignment: .top) {
+                    // Soften text as it moves behind the traffic lights and glass controls.
+                    let base = palette.windowCanvas.opacity(reduceTransparency ? 1 : backgroundOpacity)
+                    LinearGradient(stops: [
+                        .init(color: base, location: 0),
+                        .init(color: base.opacity(0.93), location: 0.54),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 73)
+                    .allowsHitTesting(false)
+                }
                 .overlay {
                     if let selection = selectionState.selection {
                         SelectionActionOverlay(selectionRect: selection.rect, viewport: geometry.size) {
@@ -194,6 +214,9 @@ private struct PaperWebSurface: NSViewRepresentable {
         private var lastStyle: NSDictionary?
         private var lastAnnotations: NSDictionary?
         private var lastTarget: String?
+        private var lastBodyEditMode: Bool?
+        private var lastEditRevision: Int?
+        private var lastSelectedEditBlockIds: [String] = []
         private var applyingStyle = false
         private var queuedStyle: [String: Any]?
 
@@ -206,56 +229,126 @@ private struct PaperWebSurface: NSViewRepresentable {
 
         func update() {
             guard ready, let webView else { return }
-            if loadedDetail != parent.document.detail {
+            let doc = parent.document
+            let needsFullLoad: Bool
+            if let existing = loadedDetail {
+                needsFullLoad = existing.paper.id != doc.detail.paper.id
+            } else {
+                needsFullLoad = true
+            }
+
+            if needsFullLoad {
                 parent.selectionState.annotationEditor = nil
                 parent.selectionState.annotationActions = nil
                 documentReady = false
-                images.urls = Dictionary(uniqueKeysWithValues: parent.document.detail.blocks.compactMap { block in
-                    guard !block.imagePath.isEmpty, let url = parent.document.layout.fileURL(forRelativePath: block.imagePath) else { return nil }
+                images.urls = Dictionary(uniqueKeysWithValues: doc.detail.blocks.compactMap { block in
+                    guard !block.imagePath.isEmpty, let url = doc.layout.fileURL(forRelativePath: block.imagePath) else { return nil }
                     return (block.id, url)
                 })
                 let encoder = JSONEncoder()
                 encoder.keyEncodingStrategy = .convertToSnakeCase
-                guard let data = try? encoder.encode(parent.document.detail),
+                guard let data = try? encoder.encode(doc.detail),
                       var payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-                lastEvidence = parent.document.evidence
+                lastEvidence = doc.evidence
                 payload["evidence"] = evidencePayload()
                 lastSelected = nil
                 payload["annotations"] = annotationPayload()
-                payload["progress"] = parent.document.progress
-                payload["excluded_block_ids"] = zip(parent.document.detail.blocks, PaperContentScope.regions(parent.document.detail.blocks))
+                payload["progress"] = doc.progress
+                payload["excluded_block_ids"] = zip(doc.detail.blocks, PaperContentScope.regions(doc.detail.blocks))
                     .filter { $0.1 != .body }.map { $0.0.id }
-                if let outlines = try? encoder.encode(PaperOutline.entries(parent.document.detail.blocks)),
+                if let outlines = try? encoder.encode(PaperOutline.entries(doc.detail.blocks)),
                    let values = try? JSONSerialization.jsonObject(with: outlines) {
                     payload["outline_entries"] = values
                 }
-                loadedDetail = parent.document.detail
+                payload["edit_mode"] = doc.bodyEditMode
+                payload["selected_block_ids"] = doc.selectedEditBlockIds
+                loadedDetail = doc.detail
+                lastBodyEditMode = doc.bodyEditMode
+                lastEditRevision = doc.editRevision
+                lastSelectedEditBlockIds = doc.selectedEditBlockIds
                 lastTarget = nil
                 webView.callAsyncJavaScript("window.papericoLoad(payload)", arguments: ["payload":payload], in: nil, in: .page) { [weak self] _ in
                     self?.applyPendingJump()
                 }
+            } else {
+                if loadedDetail?.paper != doc.detail.paper {
+                    loadedDetail?.paper = doc.detail.paper
+                    let metaEncoder = JSONEncoder()
+                    metaEncoder.keyEncodingStrategy = .convertToSnakeCase
+                    if let data = try? metaEncoder.encode(doc.detail.paper),
+                       let paperPayload = try? JSONSerialization.jsonObject(with: data) {
+                        webView.callAsyncJavaScript("window.papericoUpdateMeta?.(paper)", arguments: ["paper": paperPayload], in: nil, in: .page)
+                    }
+                }
+                let effectiveBlocks = doc.bodyEditMode ? doc.editBlocks : doc.detail.blocks
+                if lastEditRevision != doc.editRevision || loadedDetail?.blocks != doc.detail.blocks || loadedDetail?.entities != doc.detail.entities {
+                    lastEditRevision = doc.editRevision
+                    lastBodyEditMode = doc.bodyEditMode
+                    lastSelectedEditBlockIds = doc.selectedEditBlockIds
+                    loadedDetail = doc.detail
+                    images.urls = Dictionary(uniqueKeysWithValues: effectiveBlocks.compactMap { block in
+                        guard !block.imagePath.isEmpty, let url = doc.layout.fileURL(forRelativePath: block.imagePath) else { return nil }
+                        return (block.id, url)
+                    })
+                    if let payload = blocksUpdatePayload(blocks: effectiveBlocks, entities: doc.detail.entities,
+                                                           editMode: doc.bodyEditMode, selectedIds: doc.selectedEditBlockIds) {
+                        webView.callAsyncJavaScript("window.papericoUpdateBlocks(payload)", arguments: ["payload": payload], in: nil, in: .page)
+                    }
+                } else if lastBodyEditMode != doc.bodyEditMode {
+                    lastBodyEditMode = doc.bodyEditMode
+                    lastSelectedEditBlockIds = doc.selectedEditBlockIds
+                    webView.callAsyncJavaScript("window.papericoSetEditMode(active, selectedIds)",
+                                                arguments: ["active": doc.bodyEditMode, "selectedIds": doc.selectedEditBlockIds],
+                                                in: nil, in: .page)
+                } else if lastSelectedEditBlockIds != doc.selectedEditBlockIds, doc.bodyEditMode {
+                    lastSelectedEditBlockIds = doc.selectedEditBlockIds
+                    webView.callAsyncJavaScript("window.papericoSetEditMode(active, selectedIds)",
+                                                arguments: ["active": true, "selectedIds": doc.selectedEditBlockIds],
+                                                in: nil, in: .page)
+                }
             }
-            if lastEvidence != parent.document.evidence {
-                lastEvidence = parent.document.evidence
+            if lastEvidence != doc.evidence {
+                lastEvidence = doc.evidence
                 lastSelected = nil
                 webView.callAsyncJavaScript("window.papericoEvidence(records)", arguments: ["records": evidencePayload()], in: nil, in: .page)
             }
-            if lastSelected != parent.document.selectedEvidence {
-                lastSelected = parent.document.selectedEvidence
-                webView.callAsyncJavaScript("window.papericoSelectEvidence(index)", arguments: ["index": parent.document.selectedEvidence], in: nil, in: .page)
+            if lastSelected != doc.selectedEvidence {
+                lastSelected = doc.selectedEvidence
+                webView.callAsyncJavaScript("window.papericoSelectEvidence(index)", arguments: ["index": doc.selectedEvidence], in: nil, in: .page)
             }
             let annotations = annotationPayload()
             if lastAnnotations != annotations as NSDictionary {
                 lastAnnotations = annotations as NSDictionary
                 webView.callAsyncJavaScript("window.papericoAnnotations(values)", arguments: ["values": annotations], in: nil, in: .page)
             }
-            let style = parent.document.style
+            let style = doc.style
             if lastStyle != style as NSDictionary {
                 lastStyle = style as NSDictionary
                 queuedStyle = style
                 applyStyle()
             }
             applyPendingJump()
+        }
+
+        private func blocksUpdatePayload(blocks: [Block], entities: [MethodEntity], editMode: Bool, selectedIds: [String]) -> [String: Any]? {
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            guard let blockData = try? encoder.encode(blocks),
+                  let blockValues = try? JSONSerialization.jsonObject(with: blockData),
+                  let entityData = try? encoder.encode(entities),
+                  let entityValues = try? JSONSerialization.jsonObject(with: entityData),
+                  let outlineData = try? encoder.encode(PaperOutline.entries(blocks)),
+                  let outlineValues = try? JSONSerialization.jsonObject(with: outlineData) else { return nil }
+            let excluded = zip(blocks, PaperContentScope.regions(blocks)).filter { $0.1 != .body }.map { $0.0.id }
+            return [
+                "blocks": blockValues,
+                "entities": entityValues,
+                "excluded_block_ids": excluded,
+                "outline_entries": outlineValues,
+                "evidence": evidencePayload(),
+                "edit_mode": editMode,
+                "selected_block_ids": selectedIds
+            ]
         }
 
         private func evidencePayload() -> [[String: Any]] {
@@ -308,7 +401,7 @@ private struct PaperWebSurface: NSViewRepresentable {
                 guard let blockId, block != nil, parent.selectionState.annotationEditor == nil,
                       let values = data["rect"] as? [String: Double], let x = values["x"], let y = values["y"],
                       x.isFinite, y.isFinite else { return }
-                parent.selectionState.annotationActions = DocumentAnnotationActions(blockId: blockId, rect: CGRect(x: x, y: y, width: 66, height: 30))
+                parent.selectionState.annotationActions = DocumentAnnotationActions(blockId: blockId, rect: CGRect(x: x, y: y, width: 30, height: 30))
             case "annotationEditor":
                 guard data["active"] as? Bool == true else {
                     parent.selectionState.annotationEditor = nil
@@ -360,6 +453,21 @@ private struct PaperWebSurface: NSViewRepresentable {
             case "entity":
                 guard let id = data["id"] as? String, let entity = parent.document.detail.entities.first(where: { $0.id == id }) else { return }
                 parent.document.onAttach(AttachedContext(type: "method_card",refBlockId: block?.id,refEntityId: id,snippet: entity.name))
+            case "bodyEditSelect":
+                let ids = data["blockIds"] as? [String] ?? []
+                let focusedField = (data["focusedField"] as? String).flatMap { EditableBlockField(rawValue: $0) }
+                lastSelectedEditBlockIds = ids
+                parent.document.onBodyEditSelect(ids, focusedField)
+            case "bodyEditFocus":
+                parent.document.onBodyEditFocus(data["editing"] as? Bool ?? false)
+            case "bodyEditDraft":
+                guard let blockId, let fieldRaw = data["field"] as? String,
+                      let field = EditableBlockField(rawValue: fieldRaw) else { return }
+                parent.document.onBodyEditDraft(blockId, field, data["value"] as? String ?? "")
+            case "bodyEditCommit":
+                guard let blockId, let fieldRaw = data["field"] as? String,
+                      let field = EditableBlockField(rawValue: fieldRaw) else { return }
+                parent.document.onBodyEditCommit(blockId, field, data["value"] as? String ?? "")
             default: break
             }
         }
@@ -408,8 +516,8 @@ final class PaperImageSchemeHandler: NSObject, WKURLSchemeHandler {
                 guard let self, let task = self.active.removeValue(forKey: id) else { return }
                 switch result {
                 case .success(let data):
-                    let mime = url.pathExtension.lowercased() == "png" ? "image/png" : "image/jpeg"
-                    task.didReceive(URLResponse(url: request,mimeType: mime,expectedContentLength: data.count,textEncodingName: nil))
+                    let mime = Self.mimeType(for: url, data: data)
+                    task.didReceive(URLResponse(url: request, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
                     task.didReceive(data)
                     task.didFinish()
                 case .failure(let error): task.didFailWithError(error)
@@ -420,5 +528,20 @@ final class PaperImageSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
         active.removeValue(forKey: ObjectIdentifier(task))
+    }
+
+    private static func mimeType(for url: URL, data: Data) -> String {
+        switch url.pathExtension.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        default:
+            if data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) { return "image/png" }
+            if data.starts(with: [255, 216, 255]) { return "image/jpeg" }
+            if data.starts(with: Data("GIF8".utf8)) { return "image/gif" }
+            if data.count >= 12, data.prefix(4) == Data("RIFF".utf8), data[8..<12] == Data("WEBP".utf8) { return "image/webp" }
+            return "image/jpeg"
+        }
     }
 }

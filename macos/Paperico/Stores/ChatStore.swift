@@ -171,7 +171,8 @@ final class ChatStore {
                 attachedContext: attachedContext, library: library, llm: chatConfig,
                 onTask: { [weak self] task in self?.generationTask = task },
                 allowLibraryContext: LocalPrefs.allowLibraryChat,
-                onToolsRejected: { [weak self] in self?.settings.invalidateTools(for: chatConfig) }
+                onToolsRejected: { [weak self] in self?.settings.invalidateTools(for: chatConfig) },
+                onToolsProbed: { [weak self] supported in self?.settings.updateToolsSupport(supported, for: chatConfig) }
             )
             for try await event in stream {
                 guard version == requestVersion else { return }

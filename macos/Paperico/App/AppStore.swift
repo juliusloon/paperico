@@ -30,8 +30,9 @@ final class AppStore {
     }
 
     func setTheme(_ t: String) {
-        LocalPrefs.themeMode = t
-        theme = LocalPrefs.themeMode ?? settingsStore.settings?.appearance.themeMode ?? "system"
+        let normalized = (t == "light" || t == "dark" || t == "system") ? t : "system"
+        LocalPrefs.themeMode = normalized
+        theme = normalized
     }
 
     func setAccent(_ hex: String) {
@@ -55,7 +56,7 @@ final class AppStore {
             setAccent(appearance.accentColor)
         }
         if LocalPrefs.themeMode == nil {
-            setTheme(appearance.themeMode)
+            setTheme(appearance.themeMode.isEmpty ? "system" : appearance.themeMode)
         }
     }
 

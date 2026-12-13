@@ -44,13 +44,15 @@ struct MarkdownText: View {
         case .paragraph(let text):
             inlineParagraph(text, color: baseColor)
         case .code(let code):
-            Text(code)
-                .font(.system(size: fontSize * 0.88))
-                .foregroundStyle(palette.gray800)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .liquidInset(cornerRadius: CornerRadius.chip)
-                .textSelection(.enabled)
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(size: fontSize * 0.88, design: .monospaced))
+                    .foregroundStyle(palette.gray800)
+                    .padding(10)
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidInset(cornerRadius: CornerRadius.chip)
         case .quote(let lines):
             HStack(alignment: .top, spacing: 8) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(palette.accent).frame(width: 3)
@@ -120,7 +122,7 @@ struct MarkdownText: View {
             markdown: markdown,
             fontSize: fontSize,
             codeFont: .system(size: fontSize * 0.88),
-            codeBackground: palette.gray100,
+            codeBackground: palette.inlineCodeSurface,
             mathSplitter: mathSplitter
         ) {
             Text(attributed)
@@ -150,29 +152,39 @@ struct NativeMarkdownTable: View {
 
     var body: some View {
         let table = MarkdownTable(rows: rows)
+        let tableShape = RoundedRectangle(cornerRadius: CornerRadius.chip, style: .continuous)
         VStack(spacing: 0) {
             ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIndex, row in
                 HStack(spacing: 0) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { _, value in
+                    ForEach(Array(row.enumerated()), id: \.offset) { colIndex, value in
                         cellView(value, heading: rowIndex == 0)
                             .font(.system(size: fontSize * 0.92))
                             .foregroundStyle(rowIndex == 0 ? palette.gray800 : palette.gray700)
                             .fontWeight(rowIndex == 0 ? .semibold : .regular)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(7)
+                        if colIndex < row.count - 1 {
+                            Rectangle().fill(palette.hairlineBorder).frame(width: 0.5)
+                        }
                     }
                 }
-                .overlay(alignment: .bottom) { Rectangle().fill(palette.gray200).frame(height: 1) }
-                .overlay(alignment: .trailing) { Rectangle().fill(palette.gray200).frame(width: 1) }
+                .fixedSize(horizontal: false, vertical: true)
+                .background(rowIndex == 0 ? palette.insetSurface : Color.clear)
+                .overlay(alignment: .bottom) {
+                    if rowIndex < table.rows.count - 1 {
+                        Rectangle().fill(palette.hairlineBorder).frame(height: 0.5)
+                    }
+                }
             }
         }
-        .overlay(Rectangle().stroke(palette.gray200))
+        .clipShape(tableShape)
+        .overlay(tableShape.strokeBorder(palette.hairlineBorder, lineWidth: 0.5))
         .textSelection(.enabled)
     }
 
     @ViewBuilder private func cellView(_ value: String, heading: Bool) -> some View {
         if let onCitation, !ChatCitation.matches(in: value, validIds: citationIds).isEmpty {
-            CitationInlineText(markdown: value, fontSize: fontSize * 0.92, color: palette.gray800, validIds: citationIds, onCitation: onCitation, baseWeight: heading ? .semibold : .regular, labels: citationLabels)
+            CitationInlineText(markdown: value, fontSize: fontSize * 0.92, color: heading ? palette.gray800 : palette.gray700, validIds: citationIds, onCitation: onCitation, baseWeight: heading ? .semibold : .regular, labels: citationLabels)
         } else { Text(cell(value)) }
     }
 

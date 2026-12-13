@@ -64,7 +64,7 @@ struct LibraryManagementSheet: View {
         }
         .padding(SheetSpec.padding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .liquidPanel(cornerRadius: 24)
+        .liquidPanel(cornerRadius: SheetSpec.cornerRadius, elevated: true)
         .environment(\.floatingSurface, true)
         .task {
             await refresh()
@@ -134,7 +134,6 @@ struct LibraryManagementSheet: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.vertical, 6)
                 .modifier(ManagementRowSurface())
             }
             if !selection.selectedIds.isEmpty {
@@ -214,7 +213,7 @@ struct LibraryManagementSheet: View {
                     .buttonStyle(LiquidActionButtonStyle()).disabled(busy.contains(paper.id))
             } else {
                 Menu {
-                    Button("继续处理（复用已有结果）") { services.pipeline.startProcessing(paperId: paper.id) }
+                    Button("继续处理（复用已有结果）") { services.pipeline.continueAnalysis(paperId: paper.id) }
                     Button("重新解析 PDF") { services.pipeline.reparse(paperId: paper.id) }
                     Button("重新翻译已有段落") { services.pipeline.retranslate(paperId: paper.id) }
                     Button("恢复上次返回结果（不调用模型）") { services.pipeline.recoverAnalysis(paperId: paper.id) }
@@ -223,14 +222,17 @@ struct LibraryManagementSheet: View {
                         Text(paper.status == "uploaded" ? "开始处理" : "重试")
                         Image(systemName: "chevron.down").font(.caption2)
                     }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.gray800)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .contentShape(Capsule(style: .continuous))
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .tint(palette.gray800).foregroundStyle(palette.gray800)
-                .padding(.horizontal, 14).padding(.vertical, 8)
                 .fixedSize()
                 .liquidTool().disabled(busy.contains(paper.id))
             }
-        }.padding(.vertical, 6)
+        }
     }
 
     /// 「未引用文件」不参与轮询：报告只在打开时取一次。
@@ -266,9 +268,12 @@ struct LibraryManagementSheet: View {
 }
 
 private struct ManagementRowSurface: ViewModifier {
+    @Environment(\.palette) private var palette
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous)
         content.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+            .background(palette.insetSurface, in: shape)
+            .overlay { shape.strokeBorder(palette.hairlineBorder, lineWidth: 0.5) }
     }
 }
 
@@ -280,7 +285,7 @@ struct LibraryManagementOverlay: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                OutsideDismissArea(label: "关闭论文库管理", dimOpacity: palette.dark ? 0.3 : 0.15, action: onClose)
+                OutsideDismissArea(label: "关闭论文库管理", dimOpacity: palette.dark ? 0.28 : 0.14, action: onClose)
                 LibraryManagementSheet(onClose: onClose, section: section)
                     .id(section)
                     .frame(width: min(760, max(0, geometry.size.width - 40)),

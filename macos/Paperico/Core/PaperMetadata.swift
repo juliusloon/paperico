@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(PDFKit)
+import PDFKit
+#endif
 
 /// 从解析结果中识别 DOI / arXiv ID，并回填作者、年份与期刊。
 ///
@@ -41,9 +44,9 @@ enum PaperMetadata {
 
     // MARK: - 识别
 
-    /// 优先从「出版信息」区取（DOI 就在那里），回退到前若干块的原文。
-    static func extractIdentifiers(from blocks: [Block]) -> Identifiers {
-        guard !blocks.isEmpty else { return Identifiers() }
+    /// 优先从「出版信息」区取（DOI 就在那里），回退到前若干块的原文，最后补充原始 PDF 首页文本（避免页眉/页脚被解析跳过）。
+    static func extractIdentifiers(from blocks: [Block], supplementalTexts: [String] = []) -> Identifiers {
+        guard !blocks.isEmpty || !supplementalTexts.isEmpty else { return Identifiers() }
         let regions = PaperContentScope.regions(blocks)
         // frontMatter = 标题/作者/单位/版权等出版信息；DOI 通常就在这一段里。
         let publication = blocks.indices
@@ -52,9 +55,22 @@ enum PaperMetadata {
         let leading = blocks.prefix(leadingBlockScanLimit).map(\.textOriginal)
         // 去重但保序：同一段文本可能同时命中两个来源。
         var seen = Set<String>()
-        let candidates = (publication + leading).filter { seen.insert($0).inserted }
+        let candidates = (publication + leading + supplementalTexts).filter { !$0.isEmpty && seen.insert($0).inserted }
 
         return extractIdentifiers(publicationTexts: candidates)
+    }
+
+    static func extractPDFLeadingTexts(at url: URL, maxPages: Int = 2) -> [String] {
+        #if canImport(PDFKit)
+        guard FileManager.default.fileExists(atPath: url.path),
+              let document = PDFDocument(url: url) else { return [] }
+        return (0..<min(maxPages, document.pageCount)).compactMap { index in
+            let text = document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
+        }
+        #else
+        return []
+        #endif
     }
 
     /// Also used by the parser to retain first-page identifier-bearing headers
@@ -182,8 +198,9 @@ enum PaperMetadata {
     }
 
     private static func firstString(_ value: Any?) -> String {
-        if let list = value as? [String] { return list.first ?? "" }
-        return (value as? String) ?? ""
+        let raw = (value as? [String])?.first ?? (value as? String) ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     }
 
     /// Value of `attribute` on the first `tag` element, for self-closing tags.

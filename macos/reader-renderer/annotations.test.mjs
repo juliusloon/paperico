@@ -69,7 +69,7 @@ function makeEditor(id, events) {
   return {node, title};
 }
 
-function clickNote(node) { node.children[0].children[1].dispatch('click'); }
+function clickNote(node) { node.children[0].children[0].dispatch('click'); }
 function editorFor(node) { return node.children.at(-1).children[0].children[0]; }
 
 function formatSelected(editor, key) {
@@ -224,7 +224,7 @@ test('native entry actions remain mounted when entering their overlay and clear 
   window.papericoNativeAnnotations = true;
   const events = [], {node} = makeEditor('native-actions',events);
   node.dispatch('pointerenter');
-  assert.deepEqual(events.at(-1),{type:'annotationActions',blockId:'native-actions',active:true,rect:{x:8,y:220,width:66,height:30}});
+  assert.deepEqual(events.at(-1),{type:'annotationActions',blockId:'native-actions',active:true,rect:{x:8,y:220,width:30,height:30}});
   const count = events.length;
   node.dispatch('pointerleave',{clientX:20,clientY:235});
   assert.equal(events.length,count);

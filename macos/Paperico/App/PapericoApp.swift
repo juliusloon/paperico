@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 @main
 struct PapericoApp: App {
@@ -19,34 +22,81 @@ struct PapericoApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1360, height: 860)
         .commands {
-            CommandGroup(replacing: .appInfo) {
-                Button("关于 Paperico…") {
-                    appModel.updateStore.wantsUpdateSettings = true
-                    appModel.router.go(.settings)
-                }
-                Divider()
-                Button("检查更新…") {
-                    appModel.updateStore.wantsUpdateSettings = true
-                    appModel.router.go(.settings)
-                    Task { await appModel.updateStore.check(manual: true) }
-                }
-                    .disabled(appModel.updateStore.checking)
-            }
-            WorkspaceSettingsCommands(router: appModel.router)
+            WorkspaceCommands(appModel: appModel)
             ReaderAnnotationCommands()
-            CommandMenu("工作台") {
-                Button("最近阅读") { appModel.router.go(.home) }.keyboardShortcut("1")
-                Button("论文库") { appModel.router.go(.library) }.keyboardShortcut("2")
-                Button("方法索引") { appModel.router.go(.methods) }.keyboardShortcut("3")
-                Button("论文库 · 文献关系") { appModel.router.go(.relations) }.keyboardShortcut("4")
-                Button("论文库 · 实验库") { appModel.router.go(.experiments) }.keyboardShortcut("5")
-            }
         }
         #endif
     }
 }
 
 #if os(macOS)
+@MainActor final class PapericoAppDelegate: NSObject, NSApplicationDelegate {
+    static var quitDecision: (() -> NSApplication.TerminateReply)?
+    static var quitDecisionOwner: UUID?
+    static var openWorkspaceWindow: (() -> Void)?
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag else { return true }
+        if let miniaturized = sender.windows.first(where: { $0.isMiniaturized }) {
+            miniaturized.deminiaturize(nil)
+            miniaturized.makeKeyAndOrderFront(nil)
+            return false
+        }
+        Self.openWorkspaceWindow?()
+        sender.activate(ignoringOtherApps: true)
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Self.quitDecision?() ?? .terminateNow
+    }
+}
+
+private struct WorkspaceCommands: Commands {
+    let appModel: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    private func openDestination(_ page: Router.Page, wantsUpdateSettings: Bool = false) {
+        if wantsUpdateSettings {
+            appModel.updateStore.wantsUpdateSettings = true
+        }
+        appModel.router.go(page)
+        openWindow(id: "workspace")
+    }
+
+    var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("关于 Paperico…") {
+                openDestination(.settings, wantsUpdateSettings: true)
+            }
+            Divider()
+            Button("检查更新…") {
+                openDestination(.settings, wantsUpdateSettings: true)
+                Task { await appModel.updateStore.check(manual: true) }
+            }
+                .disabled(appModel.updateStore.checking)
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("设置…") {
+                openDestination(.settings)
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
+        CommandMenu("工作台") {
+            Button("论文库") { openDestination(.library) }.keyboardShortcut("1")
+            Button("方法索引") { openDestination(.methods) }.keyboardShortcut("2")
+            let targetReaderId = appModel.router.lastPaperId ?? appModel.papersStore.papers.first?.id
+            Button("阅读器") { if let id = targetReaderId { openDestination(.reader(paperId: id)) } }
+                .keyboardShortcut("3")
+                .disabled(targetReaderId == nil)
+            Button("设置") { openDestination(.settings) }.keyboardShortcut("4")
+        }
+    }
+}
 private struct ReaderAnnotationStoreKey: FocusedValueKey { typealias Value = ReaderStore }
 extension FocusedValues {
     var readerAnnotationStore: ReaderStore? {
@@ -78,22 +128,6 @@ private struct ReaderAnnotationCommands: Commands {
             Button("保存逻辑链与节点笔记") { Task { _ = await readerStore?.saveAnnotations() } }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(readerStore == nil || readerStore?.hasUnsavedAnnotations != true || readerStore?.savingAnnotations == true)
-        }
-    }
-}
-
-/// The menu and shortcut share the existing workspace destination.
-private struct WorkspaceSettingsCommands: Commands {
-    let router: Router
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some Commands {
-        CommandGroup(replacing: .appSettings) {
-            Button("设置…") {
-                router.go(.settings)
-                openWindow(id: "workspace")
-            }
-            .keyboardShortcut(",", modifiers: .command)
         }
     }
 }

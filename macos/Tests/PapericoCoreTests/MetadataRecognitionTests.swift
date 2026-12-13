@@ -211,4 +211,21 @@ final class MetadataRecognitionTests: XCTestCase {
         XCTAssertEqual(stored?.year, 1843)
         XCTAssertEqual(stored?.metaSource, MetaSource.auto)
     }
+
+    func testSupplementalPDFTextCapturesStrippedIdentifiers() throws {
+        let proseOnly = [block(0, text: "A 50,688-Reaction Data Set Reveals General Ligands.")]
+        XCTAssertNil(PaperMetadata.extractIdentifiers(from: proseOnly).doi)
+
+        let withPDF = PaperMetadata.extractIdentifiers(
+            from: proseOnly,
+            supplementalTexts: ["Cite This: J. Am. Chem. Soc. 2026, 148\ndoi.org/10.1021/jacs.6c05959"]
+        )
+        XCTAssertEqual(withPDF.doi, "10.1021/jacs.6c05959")
+
+        let withArxiv = PaperMetadata.extractIdentifiers(
+            from: proseOnly,
+            supplementalTexts: ["arXiv:2608.03525v3 [cs.CV] 14 Aug 2026"]
+        )
+        XCTAssertEqual(withArxiv.arxivId, "2608.03525v3")
+    }
 }

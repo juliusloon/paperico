@@ -155,4 +155,82 @@ final class ChemistryLibraryTests: XCTestCase {
         XCTAssertEqual(renamed.first?.molecules.first?.reviewState, .unreviewed)
         XCTAssertNotEqual(renamed.first?.id, after.first?.id)
     }
+
+    func testConflictMixtureAndPlaceholderMoleculesAreExcludedFromEntitiesAndRAG() async throws {
+        let library = PaperLibrary(root: root)
+        try await library.load()
+        let paper = try await library.importPDF(fileData: Data("%PDF-1.7\nfirewall".utf8), fileName: "a.pdf", projectId: nil)
+        let docs = try await library.sourceDocuments(paperId: paper.id)
+        let source = try XCTUnwrap(docs.first)
+
+        let mixture = ChemicalStructure(
+            computable: true, version: "2026.09.3",
+            canonicalSmiles: "CCN(CC)C(=O)c1ccccc1.c1ccc2ncccc2c1",
+            formula: "C20H22N2O", molecularWeight: 306.4,
+            fragmentCount: 2, isMultiCoreMixture: true
+        )
+        let regMixture = try await library.registerChemicalStructure(mixture)
+        XCTAssertNil(regMixture)
+
+        let placeholder = ChemicalStructure(
+            computable: false, reason: "placeholder", version: "2026.09.3",
+            hasPlaceholderAtom: true
+        )
+        let regPlaceholder = try await library.registerChemicalStructure(placeholder)
+        XCTAssertNil(regPlaceholder)
+
+        let valid = ChemicalStructure(
+            computable: true, version: "2026.09.3",
+            canonicalSmiles: "CCO", formula: "C2H6O", molecularWeight: 46.07
+        )
+        let entity = try await library.registerChemicalStructure(valid)
+        XCTAssertNotNil(entity)
+
+        let evGood = SourceEvidence(id: "ev-good", paperId: paper.id, documentId: source.id,
+            documentRevision: source.revision, region: try EvidenceRegion(pageIndex: 0), quote: "", quoteHash: "")
+        let evConflict = SourceEvidence(id: "ev-bad", paperId: paper.id, documentId: source.id,
+            documentRevision: source.revision, region: try EvidenceRegion(pageIndex: 0), quote: "", quoteHash: "")
+        let goodMol = MoleculeOccurrence(id: "m-good", documentId: source.id, documentRevision: source.revision,
+            providerJobId: "j1", providerMoleculeId: nil, label: "1a", smilesExpanded: "CCO",
+            smilesUnexpanded: "CCO", molBlock: "", evidenceId: evGood.id,
+            entityId: entity?.id, entityRevision: entity?.revision, computedStructure: valid)
+        let badMol = MoleculeOccurrence(id: "m-bad", documentId: source.id, documentRevision: source.revision,
+            providerJobId: "j1", providerMoleculeId: nil, label: "1b",
+            smilesExpanded: "CCN(CC)C(=O)c1ccccc1.c1ccc2ncccc2c1", smilesUnexpanded: "", molBlock: "",
+            evidenceId: evConflict.id, computedStructure: mixture, reviewState: .conflict,
+            fragmentCount: 2, isMultiCoreMixture: true)
+
+        let block = Block(id: "b1", order: 0, kind: "paragraph", pageIdx: 0, bbox: nil, sectionTitle: "Results",
+            textOriginal: "Compound 1a and 1b.", textZh: "", oneLiner: "", keywords: [], roleInNarrative: "",
+            imagePath: "", captionOriginal: "", captionZh: "", figureType: "", coreTakeaways: [],
+            dataReadingNotes: "", tableHtml: "", latex: "", plainExplanation: "", entityRefs: [])
+        try await library.writeBlocks(paperId: paper.id, blocks: [block])
+        try await library.saveChemistryRevision(
+            ChemistryRevision(id: "rev-1", documentId: source.id, documentRevision: source.revision,
+                              providerJobId: "j1", molecules: [goodMol, badMol],
+                              reactions: [], experiments: [], evidence: [evGood, evConflict], createdAt: "now"),
+            rawData: Data("{}".utf8),
+            paperId: paper.id
+        )
+
+        let context = try await library.chemistryContext(paperId: paper.id)
+        XCTAssertTrue(context.contains("1a"))
+        XCTAssertFalse(context.contains("1b"))
+        XCTAssertFalse(context.contains("c1ccc2ncccc2c1"))
+
+        let cleanSplit = ChemicalStructure(
+            computable: true, version: "2026.09.3",
+            canonicalSmiles: "CCN(CC)C(=O)c1ccccc1", formula: "C11H15NO", molecularWeight: 177.25,
+            fragmentCount: 1, isMultiCoreMixture: false
+        )
+        try await library.splitMoleculeOccurrence(
+            paperId: paper.id, occurrenceId: badMol.id,
+            keptSmiles: "CCN(CC)C(=O)c1ccccc1", structure: cleanSplit
+        )
+        let updated = try await library.chemistryRevisions(paperId: paper.id).first
+        let splitMol = updated?.molecules.first { $0.id == badMol.id }
+        XCTAssertEqual(splitMol?.reviewState, .unreviewed)
+        XCTAssertEqual(splitMol?.isMultiCoreMixture, false)
+        XCTAssertEqual(splitMol?.structureSource, "manual_split")
+    }
 }

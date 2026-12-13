@@ -5,6 +5,7 @@ import SwiftUI
 struct ChatPanel: View {
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.inspectorChatCollapsed) private var envCollapsed
     @Environment(AppServices.self) private var services
     @Environment(Router.self) private var router
     @Environment(ChatStore.self) private var chatStore
@@ -12,11 +13,15 @@ struct ChatPanel: View {
     @Environment(SettingsStore.self) private var settingsStore
 
     let paperId: String
+    var collapsed: Bool = false
+    var onExpand: (() -> Void)? = nil
+
+    private var isCollapsed: Bool { collapsed || envCollapsed }
 
     @State private var selectedSource: ChatSourceRef?
     @State private var input = ""
     @State private var composerFocused = false
-    @State private var inputHeight: CGFloat = 32
+    @State private var inputHeight: CGFloat = InspectorCardSpec.composerSendSize
     @State private var editingMessageId: String?
     @State private var draftBeforeEditing = ""
     @State private var followsLatest = true
@@ -24,6 +29,7 @@ struct ChatPanel: View {
     @State private var selectedIds: [String] = []
     @State private var notes: [Note] = []
     @State private var busyNote = false
+    @State private var dismissedTruncatedNoteIds: Set<String> = []
     @State private var copiedId: String?
     @State private var isExportingNote = false
     @State private var hoveredPrompt: Int?
@@ -31,6 +37,10 @@ struct ChatPanel: View {
     @State private var renamingSessionId: String?
     @State private var sessionTitle = ""
     @State private var sessionToDelete: ChatSession?
+    @State private var cachedCitationKey = ""
+    @State private var cachedCitationIds: Set<String> = []
+    @State private var siblingCounts: (ready: Int, error: Int) = (0, 0)
+    @AppStorage("paperico:allow-library-chat") private var allowLibraryChat = false
     @FocusState private var historyFocused: Bool
 
     private var messages: [ChatMessage] {
@@ -39,33 +49,36 @@ struct ChatPanel: View {
         return result
     }
     private var prompts: [PresetPrompt] { settingsStore.settings?.chatDefaults.presetPrompts ?? [] }
-    private var citationIds: Set<String> { Set(readerStore.paper?.blocks.map(\.id) ?? []) }
+    private var citationKey: String { "\(paperId)-\(readerStore.paper?.blocks.count ?? 0)" }
 
     var body: some View {
         VStack(spacing: 0) {
             sessionBar
-            messagesList
-            if chatStore.libraryPaperCount > 0 || chatStore.libraryQueryCount > 0 {
-                Text("查阅 \(chatStore.libraryPaperCount) 篇论文 / 执行 \(chatStore.libraryQueryCount) 次库内查询")
-                    .font(.caption).foregroundStyle(.secondary).padding(6)
-            }
-            if !readerStore.attachedContext.isEmpty { attachedRow }
-            if !prompts.isEmpty { promptRow }
-            if noteMode { noteToolbar }
-            composer
+                .frame(height: InspectorCardSpec.headerHeight)
+                .layoutPriority(1)
+            Color.clear
+                .overlay(alignment: .top) {
+                    chatBody
+                }
+                .clipped()
+                .opacity(isCollapsed ? 0 : 1)
+                .allowsHitTesting(!isCollapsed)
+                .accessibilityHidden(isCollapsed)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isCollapsed)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.clear)
         .overlay(alignment: .topLeading) {
-            if historyExpanded {
+            if !isCollapsed && historyExpanded {
                 GeometryReader { geometry in
                     ZStack(alignment: .topLeading) {
                         Color.clear.contentShape(Rectangle()).onTapGesture { closeHistory() }
                         historyPanel
                             .frame(height: min(280, max(90, geometry.size.height - 12), CGFloat(chatStore.sessions.count) * 48 + 16))
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, InspectorCardSpec.edgeInset)
                             .transition(.opacity.combined(with: .offset(y: -6)))
                     }
-                }.padding(.top, 44)
+                }.padding(.top, InspectorCardSpec.headerHeight)
             }
         }
         .sheet(item: $selectedSource) { source in
@@ -83,11 +96,51 @@ struct ChatPanel: View {
             if historyExpanded { closeHistory() }
             else if chatStore.streaming { chatStore.stopGenerating() }
         }
-        .onChange(of: paperId) { _, _ in historyExpanded = false; renamingSessionId = nil; sessionToDelete = nil }
-        .task {
-            if notes.isEmpty {
-                do { notes = try await services.library.notes(paperId: paperId) }
-                catch { chatStore.error = ApiFailure.wrap(error).errorDescription ?? "笔记读取失败" }
+        .onAppear { refreshCitationIds() }
+        .onChange(of: citationKey) { _, _ in refreshCitationIds() }
+        .onChange(of: isCollapsed) { _, nowCollapsed in
+            if nowCollapsed {
+                historyExpanded = false
+                if composerFocused {
+                    composerFocused = false
+                    #if os(macOS)
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    #endif
+                }
+            }
+        }
+        .onChange(of: paperId) { _, _ in
+            historyExpanded = false
+            renamingSessionId = nil
+            sessionToDelete = nil
+            selectedIds = []
+            noteMode = false
+            dismissedTruncatedNoteIds = []
+        }
+        .task(id: paperId) {
+            notes = []
+            selectedIds = []
+            noteMode = false
+            let allPapers = await services.library.listPapers()
+            let current = allPapers.first { $0.id == paperId }
+            let siblings: [PaperListItem]
+            if let projectId = current?.projectId {
+                siblings = allPapers.filter { $0.id != paperId && ($0.projectId == projectId || $0.additionalProjectIds.contains(projectId)) }
+            } else {
+                siblings = allPapers.filter { $0.id != paperId }
+            }
+            siblingCounts = (
+                ready: siblings.filter { $0.statusEnum == .ready }.count,
+                error: siblings.filter { $0.statusEnum == .error }.count
+            )
+            do {
+                let loaded = try await services.library.notes(paperId: paperId)
+                guard !Task.isCancelled else { return }
+                notes = loaded
+            } catch is CancellationError {
+                return
+            } catch {
+                chatStore.error = ApiFailure.wrap(error).errorDescription ?? "笔记读取失败"
             }
         }
         .alert("对话与笔记", isPresented: .init(get: { !chatStore.error.isEmpty }, set: { if !$0 { chatStore.error = "" } })) {
@@ -117,50 +170,80 @@ struct ChatPanel: View {
 
     private var sessionBar: some View {
         HStack(spacing: 7) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { historyExpanded.toggle() }
-            } label: {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13, weight: .medium)).frame(width: 32, height: 32)
-                    .liquidTool(tint: historyExpanded ? palette.accentSoft : nil)
-            }
-            .disabled(chatStore.busy || chatStore.sessions.isEmpty)
-            .help("历史对话").accessibilityLabel("历史对话")
-            .accessibilityValue(historyExpanded ? "已展开" : "已收起")
+            GlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    PillIconButton(title: "历史对话", icon: "clock.arrow.circlepath",
+                                   active: historyExpanded, size: InspectorCardSpec.headerControlSize) {
+                        if isCollapsed { onExpand?() }
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { historyExpanded.toggle() }
+                    }
+                    .disabled(chatStore.busy || chatStore.sessions.isEmpty)
+                    .accessibilityValue(historyExpanded ? "已展开" : "已收起")
 
-            Button {
-                closeHistory()
-                chatStore.newSession()
-                selectedIds = []
-                if editingMessageId != nil { cancelEditing() }
-            } label: {
-                Image(systemName: "plus").font(.system(size: 13, weight: .medium))
-                    .frame(width: 32, height: 32).liquidTool()
-            }.disabled(chatStore.busy).help("新对话").accessibilityLabel("新对话")
-
-            Text(historyTitle(chatStore.currentSession?.title ?? "新对话", limit: 40))
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.gray700)
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .help(chatStore.currentSession?.title ?? "新对话")
-                .accessibilityLabel("当前对话：" + (chatStore.currentSession?.title ?? "新对话"))
-
-            Button {
-                closeHistory()
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
-                    noteMode.toggle()
-                    if !noteMode { selectedIds = [] }
+                    PillIconButton(title: "新对话", icon: "plus", size: InspectorCardSpec.headerControlSize) {
+                        if isCollapsed { onExpand?() }
+                        closeHistory()
+                        chatStore.newSession()
+                        selectedIds = []
+                        if editingMessageId != nil { cancelEditing() }
+                    }
+                    .disabled(chatStore.busy)
                 }
+            }
+
+            Button {
+                onExpand?()
             } label: {
-                Image(systemName: "square.and.arrow.up").font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(noteMode ? palette.accent : palette.gray500)
-                    .frame(width: 32, height: 32)
-                    .liquidTool(tint: noteMode ? palette.accentSoft : nil)
-            }.help("选择回答导出笔记").accessibilityLabel("导出笔记")
-                .frame(width: 71, alignment: .trailing)
+                HStack(spacing: 4) {
+                    Text(historyTitle(chatStore.currentSession?.title ?? "新对话", limit: 40))
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.gray700)
+                        .lineLimit(1).truncationMode(.tail)
+                    if isCollapsed {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.gray400)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: InspectorCardSpec.headerControlSize, alignment: .center)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!isCollapsed)
+            .help(isCollapsed ? "展开对话" : (chatStore.currentSession?.title ?? "新对话"))
+            .accessibilityLabel("当前对话：" + (chatStore.currentSession?.title ?? "新对话"))
+
+            GlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    PillIconButton(
+                        title: libraryChatTooltip,
+                        icon: Ic.library,
+                        active: allowLibraryChat,
+                        size: InspectorCardSpec.headerControlSize
+                    ) {
+                        allowLibraryChat.toggle()
+                    }
+                    .accessibilityLabel("全库检索")
+                    .accessibilityValue(allowLibraryChat ? "已开启" : "已关闭")
+
+                    PillIconButton(title: "选择回答导出笔记", icon: "square.and.arrow.up",
+                                   active: noteMode, size: InspectorCardSpec.headerControlSize) {
+                        if isCollapsed { onExpand?() }
+                        closeHistory()
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                            noteMode.toggle()
+                            if !noteMode { selectedIds = [] }
+                        }
+                    }
+                    .accessibilityLabel("导出笔记")
+                }
+            }
         }
-        .foregroundStyle(palette.gray500).buttonStyle(.plain)
-        .padding(.horizontal, 12).padding(.vertical, 6).frame(height: 44)
+        .padding(InspectorCardSpec.edgeInset)
+    }
+
+    private var libraryChatTooltip: String {
+        let state = allowLibraryChat ? "已开启" : "已关闭"
+        return "全库检索（\(state)）· 同集文献已就绪 \(siblingCounts.ready) / 出错 \(siblingCounts.error)"
     }
 
     private var historyPanel: some View {
@@ -194,7 +277,7 @@ struct ChatPanel: View {
                         }
                         .foregroundStyle(palette.gray800).padding(.horizontal, 10).frame(height: 45)
                         .background(session.id == chatStore.currentSession?.id ? palette.accentFaint : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    in: RoundedRectangle(cornerRadius: CornerRadius.chip, style: .continuous))
                         .contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(chatStore.busy)
                         .contextMenu {
@@ -210,7 +293,7 @@ struct ChatPanel: View {
             }.padding(8)
         }
         .scrollIndicators(.hidden)
-        .liquidPanel(cornerRadius: 16).environment(\.floatingSurface, true)
+        .liquidPanel(cornerRadius: InspectorCardSpec.innerCornerRadius).environment(\.floatingSurface, true)
         .focusable().focusEffectDisabled().focused($historyFocused)
         .onAppear { historyFocused = true }
         .onDisappear { historyFocused = false }
@@ -225,41 +308,71 @@ struct ChatPanel: View {
 
     // MARK: messages
 
+    private var chatBody: some View {
+        VStack(spacing: 0) {
+            messagesList
+            if chatStore.libraryPaperCount > 0 || chatStore.libraryQueryCount > 0 {
+                Text("查阅 \(chatStore.libraryPaperCount) 篇论文 / 执行 \(chatStore.libraryQueryCount) 次库内查询")
+                    .font(.caption).foregroundStyle(.secondary).padding(6)
+            }
+            if !readerStore.attachedContext.isEmpty { attachedRow }
+            if !prompts.isEmpty { promptRow }
+            if noteMode { noteToolbar }
+            if let truncated = activeTruncatedNote { truncatedNoteStrip(truncated) }
+            composer
+        }
+    }
+
+    private var activeTruncatedNote: Note? {
+        notes.first { $0.isTruncated == true && !dismissedTruncatedNoteIds.contains($0.id) }
+    }
+
+    private var sessionUsesLibraryScope: Bool {
+        if chatStore.libraryPaperCount > 0 || chatStore.libraryQueryCount > 0 { return true }
+        if let messages = chatStore.currentSession?.messages {
+            return messages.contains { message in
+                (message.sourceRefs ?? []).contains { $0.paperId != nil && $0.paperId != paperId }
+            }
+        }
+        return false
+    }
+
     private var messagesList: some View {
-        GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        if messages.isEmpty && !chatStore.streaming {
-                            emptyState.frame(minHeight: max(100, geometry.size.height - 28))
-                        }
-                        ForEach(messages) { message in
-                            messageRow(message)
-                        }
-                        if chatStore.streaming { streamingBubble }
-                        Color.clear.frame(height: 1).id("chat-end")
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    ForEach(messages) { message in
+                        messageRow(message)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
+                    if chatStore.streaming { streamingBubble }
+                    Color.clear.frame(height: 1).id("chat-end")
                 }
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60
-                } action: { _, nearBottom in followsLatest = nearBottom }
-                .overlay(alignment: .bottomTrailing) {
-                    if !followsLatest && !messages.isEmpty {
-                        Button {
-                            followsLatest = true
-                            withAnimation { proxy.scrollTo("chat-end", anchor: .bottom) }
-                        } label: { Image(systemName: "arrow.down").frame(width: 28, height: 28) }
-                        .buttonStyle(.plain).liquidTool().padding(8).help("回到最新回答")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
+            .overlay {
+                if messages.isEmpty && !chatStore.streaming {
+                    emptyState
+                        .padding(.horizontal, 16)
+                }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60
+            } action: { _, nearBottom in followsLatest = nearBottom }
+            .overlay(alignment: .bottomTrailing) {
+                if !followsLatest && !messages.isEmpty {
+                    PillIconButton(title: "回到最新回答", icon: "arrow.down", size: InspectorCardSpec.headerControlSize) {
+                        followsLatest = true
+                        withAnimation { proxy.scrollTo("chat-end", anchor: .bottom) }
                     }
+                    .padding(8)
                 }
-                .onChange(of: messages.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("chat-end", anchor: .bottom) }
-                }
-                .onChange(of: chatStore.streamContent) { _, _ in
-                    if followsLatest { proxy.scrollTo("chat-end", anchor: .bottom) }
-                }
+            }
+            .onChange(of: messages.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("chat-end", anchor: .bottom) }
+            }
+            .onChange(of: chatStore.streamContent) { _, _ in
+                if followsLatest { proxy.scrollTo("chat-end", anchor: .bottom) }
             }
         }
     }
@@ -299,6 +412,7 @@ struct ChatPanel: View {
             if isUser {
                 HStack {
                     Spacer(minLength: 24)
+                    let bubbleShape = RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous)
                     VStack(alignment: .leading, spacing: 8) {
                         if let contexts = message.attachedContext, !contexts.isEmpty {
                             FlowChips {
@@ -315,12 +429,13 @@ struct ChatPanel: View {
                             .textSelection(.enabled)
                     }
                     .padding(.horizontal, 13).padding(.vertical, 10)
-                    .liquidInset(cornerRadius: 16, tint: palette.accentSoft)
+                    .background(bubbleShape.fill(palette.accentSoft))
+                    .overlay(bubbleShape.strokeBorder(palette.accent.opacity(0.20), lineWidth: 0.5))
                 }
                 messageActions(message, isUser: true)
             } else {
                 MarkdownText(text: message.content, fontSize: 13, color: palette.gray800,
-                             citationIds: Set(message.sourceRefs?.map(\.token) ?? Array(citationIds)),
+                             citationIds: message.sourceRefs.map { Set($0.map(\.token)) } ?? cachedCitationIds,
                              citationLabels: labels(message.sourceRefs ?? []),
                              onCitation: { openSource($0, sources: message.sourceRefs ?? []) })
                     .lineSpacing(4)
@@ -336,6 +451,13 @@ struct ChatPanel: View {
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
 
+    private func refreshCitationIds() {
+        let key = citationKey
+        guard cachedCitationKey != key else { return }
+        cachedCitationKey = key
+        cachedCitationIds = Set(readerStore.paper?.blocks.map(\.id) ?? [])
+    }
+
     private func labels(_ sources: [ChatSourceRef]) -> [String: String] {
         Dictionary(uniqueKeysWithValues: sources.map { ($0.token, $0.label(currentPaperId: paperId)) })
     }
@@ -344,7 +466,9 @@ struct ChatPanel: View {
             if source.kind == .block, source.paperId == paperId, let block = source.blockId {
                 readerStore.scrollToBlock(block, centered: true)
             } else { selectedSource = source }
-        } else if citationIds.contains(token) { readerStore.scrollToBlock(token, centered: true) }
+        } else if cachedCitationIds.contains(token) || (readerStore.paper?.blocks.contains(where: { $0.id == token }) == true) {
+            readerStore.scrollToBlock(token, centered: true)
+        }
     }
 
     private func messageActions(_ message: ChatMessage, isUser: Bool) -> some View {
@@ -425,7 +549,7 @@ struct ChatPanel: View {
                 .background(RoundedRectangle(cornerRadius: CornerRadius.chip, style: .continuous).fill(palette.accentSoft))
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, InspectorCardSpec.edgeInset)
         .padding(.vertical, 6)
     }
 
@@ -437,8 +561,8 @@ struct ChatPanel: View {
                     composerFocused = true
                 } label: {
                     HStack(spacing: 0) {
-                        Image(systemName: promptIcon(index)).font(.system(size: 14))
-                            .frame(width: 34, height: 34)
+                        Image(systemName: promptIcon(index)).font(.system(size: ControlSpec.compactIconSize))
+                            .frame(width: InspectorCardSpec.headerControlSize, height: InspectorCardSpec.headerControlSize)
                         if hoveredPrompt == index {
                             Text(prompt.label).font(.system(size: 11)).lineLimit(1)
                                 .padding(.trailing, 12)
@@ -446,7 +570,7 @@ struct ChatPanel: View {
                         }
                     }
                     .foregroundStyle(hoveredPrompt == index ? palette.accent : palette.gray600)
-                    .frame(height: 34)
+                    .frame(height: InspectorCardSpec.headerControlSize)
                     .liquidTool(tint: hoveredPrompt == index ? palette.accentFaint : nil)
                     .contentShape(Capsule())
                 }
@@ -461,7 +585,7 @@ struct ChatPanel: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12).padding(.vertical, 4)
+        .padding(.horizontal, InspectorCardSpec.edgeInset).padding(.vertical, 4)
     }
 
     private func promptIcon(_ index: Int) -> String {
@@ -474,26 +598,26 @@ struct ChatPanel: View {
     }
 
     private var noteToolbar: some View {
-        HStack(spacing: 8) {
-            Text("已选 \(selectedIds.count) 条").font(.system(size: 11)).foregroundStyle(palette.gray500)
-            Button {
-                Task { await synthesizeNote() }
-            } label: {
-                HStack(spacing: 4) {
-                    if busyNote { SpinnerIcon(size: 10) }
-                    Text("生成笔记")
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(palette.accentForeground)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: CornerRadius.chip, style: .continuous).fill(selectedIds.isEmpty || busyNote ? palette.accent.opacity(0.4) : palette.accent))
+        let scopeTag = sessionUsesLibraryScope ? "全库对话" : "单篇对话"
+        let statusText = Text("\(scopeTag) · 已选 \(selectedIds.count) 条")
+            .font(.system(size: 11))
+            .foregroundStyle(palette.gray500)
+            .lineLimit(1)
+        let generateButton = Button {
+            Task { await synthesizeNote() }
+        } label: {
+            HStack(spacing: 4) {
+                if busyNote { SpinnerIcon(size: 10) }
+                Text("生成笔记")
             }
-            .buttonStyle(.plain)
-            .disabled(selectedIds.isEmpty || busyNote)
+        }
+        .controlSize(.small)
+        .readerAction(prominent: true)
+        .disabled(selectedIds.isEmpty || busyNote)
 
+        let downloadButton: some View = Group {
             if let recent = notes.first {
-                Button {
+                Button("下载最近笔记") {
                     chatStore.error = ""
                     isExportingNote = true
                     Task {
@@ -501,21 +625,69 @@ struct ChatPanel: View {
                         do { try await MarkdownExporter.export(recent) }
                         catch { chatStore.error = "笔记导出失败：\(ApiFailure.wrap(error).localizedDescription)" }
                     }
-                } label: {
-                    Text("下载最近笔记")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.gray500)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .liquidInset(cornerRadius: CornerRadius.chip)
                 }
-                .buttonStyle(.plain)
+                .controlSize(.small)
+                .readerAction()
                 .disabled(isExportingNote)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                statusText
+                generateButton
+                downloadButton
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                statusText
+                HStack(spacing: 8) {
+                    generateButton
+                    downloadButton
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, InspectorCardSpec.edgeInset)
         .padding(.vertical, 6)
+    }
+
+    private func truncatedNoteStrip(_ note: Note) -> some View {
+        HStack(spacing: 8) {
+            Text("笔记草稿因输出上限被截断（未完成），已保留已生成内容。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.gray700)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                Task { await continueTruncatedNote(note) }
+            } label: {
+                HStack(spacing: 4) {
+                    if busyNote { SpinnerIcon(size: 10) }
+                    Text("继续生成")
+                }
+            }
+            .controlSize(.small)
+            .readerAction()
+            .disabled(busyNote)
+            Button {
+                dismissedTruncatedNoteIds.insert(note.id)
+            } label: {
+                Image.ic(Ic.close)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.gray500)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("关闭提示")
+            .accessibilityLabel("关闭截断提示")
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .liquidInset(cornerRadius: CornerRadius.inset, tint: palette.amber.opacity(palette.dark ? 0.16 : 0.10))
+        .padding(.horizontal, InspectorCardSpec.edgeInset)
+        .padding(.bottom, 4)
     }
 
     // MARK: composer
@@ -529,9 +701,12 @@ struct ChatPanel: View {
                     Spacer()
                     Button(action: cancelEditing) { Image(systemName: "xmark").frame(width: 20, height: 20) }
                         .buttonStyle(.plain).help("取消编辑")
-                }.foregroundStyle(palette.accent)
+                }
+                .foregroundStyle(palette.accent)
+                .padding(.top, 4)
+                .padding(.trailing, 6)
             }
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 6) {
                 MessageInput(text: $input, height: $inputHeight, focused: $composerFocused,
                              placeholder: "向论文提问…", onSubmit: sendMessage,
                              onCancel: {
@@ -539,7 +714,9 @@ struct ChatPanel: View {
                                  else if chatStore.streaming { chatStore.stopGenerating() }
                              }, onRecall: {
                                  if let message = messages.last(where: { $0.role == "user" }) { beginEditing(message) }
-                             }, fontSize: editingMessageId == nil ? 12.5 : 13)
+                             }, fontSize: editingMessageId == nil ? 12.5 : 13,
+                             contentInset: NSSize(width: 2, height: 5),
+                             minHeight: InspectorCardSpec.composerSendSize)
                     .frame(height: inputHeight).frame(maxWidth: .infinity)
                     .accessibilityLabel("针对这篇论文提问")
                 Button {
@@ -547,9 +724,9 @@ struct ChatPanel: View {
                     else { sendMessage() }
                 } label: {
                     Image(systemName: chatStore.streaming ? "stop.fill" : "arrow.up")
-                        .font(.system(size: chatStore.streaming ? 11 : 15, weight: .semibold))
+                        .font(.system(size: chatStore.streaming ? 10 : ControlSpec.compactIconSize, weight: .semibold))
                         .foregroundStyle(canSend || chatStore.streaming ? palette.accentForeground : palette.gray500)
-                        .frame(width: 28, height: 28)
+                        .frame(width: InspectorCardSpec.composerSendSize, height: InspectorCardSpec.composerSendSize)
                         .background(Circle().fill(canSend || chatStore.streaming ? palette.accent : palette.insetSurface))
                 }.buttonStyle(.plain).disabled(!canSend && !chatStore.streaming)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -557,11 +734,15 @@ struct ChatPanel: View {
                     .accessibilityLabel(chatStore.streaming ? "停止生成" : "发送")
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 5)
-        .liquidInset(cornerRadius: 16)
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .stroke(composerFocused ? palette.accent.opacity(0.45) : Color.clear))
-        .padding(.horizontal, 12).padding(.bottom, 12).padding(.top, 4)
+        .padding(.leading, 12)
+        .padding(.trailing, InspectorCardSpec.composerInnerInset)
+        .padding(.vertical, InspectorCardSpec.composerInnerInset)
+        .liquidInset(cornerRadius: InspectorCardSpec.innerCornerRadius)
+        .overlay(RoundedRectangle(cornerRadius: InspectorCardSpec.innerCornerRadius, style: .continuous)
+            .strokeBorder(composerFocused ? palette.accent.opacity(0.45) : Color.clear, lineWidth: 1))
+        .padding(.horizontal, InspectorCardSpec.edgeInset)
+        .padding(.bottom, InspectorCardSpec.edgeInset)
+        .padding(.top, 4)
     }
 
     private var canSend: Bool { !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !chatStore.busy }
@@ -600,11 +781,51 @@ struct ChatPanel: View {
                 paperId: paperId, title: "", messageIds: selectedIds,
                 library: services.library, llm: settingsStore.llmConfig(for: .notes)
             )
+            notes.removeAll { $0.id == note.id }
             notes.insert(note, at: 0)
+            dismissedTruncatedNoteIds.remove(note.id)
             selectedIds = []
             noteMode = true
+        } catch let truncation as LLMTruncationError {
+            if let loaded = try? await services.library.notes(paperId: paperId) {
+                notes = loaded
+            }
+            if notes.first(where: { $0.isTruncated == true }) == nil {
+                chatStore.error = truncation.localizedDescription
+            }
         } catch {
             chatStore.error = "笔记生成失败：\(ApiFailure.wrap(error).localizedDescription)"
+        }
+    }
+
+    private func continueTruncatedNote(_ note: Note) async {
+        guard !busyNote else { return }
+        busyNote = true
+        defer { busyNote = false }
+        do {
+            let updated = try await ChatService.continueNote(
+                paperId: paperId,
+                note: note,
+                library: services.library,
+                llm: settingsStore.llmConfig(for: .notes)
+            )
+            if let idx = notes.firstIndex(where: { $0.id == updated.id }) {
+                notes[idx] = updated
+            } else {
+                notes.insert(updated, at: 0)
+            }
+            if updated.isTruncated != true {
+                dismissedTruncatedNoteIds.remove(updated.id)
+            }
+        } catch let truncation as LLMTruncationError {
+            if let loaded = try? await services.library.notes(paperId: paperId) {
+                notes = loaded
+            }
+            if notes.first(where: { $0.id == note.id })?.isTruncated != true {
+                chatStore.error = truncation.localizedDescription
+            }
+        } catch {
+            chatStore.error = "继续生成笔记失败：\(ApiFailure.wrap(error).localizedDescription)"
         }
     }
 

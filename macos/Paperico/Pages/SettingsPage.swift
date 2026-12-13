@@ -4,11 +4,13 @@ import SwiftUI
 struct SettingsPage: View {
     @Environment(\.palette) private var palette
     @Environment(\.containerWidth) private var containerWidth
+    @Environment(\.trafficLightClearance) private var trafficLightClearance
     @Environment(SettingsStore.self) private var settingsStore
     @Environment(AppStore.self) private var appStore
     @Environment(MCPStore.self) private var mcpStore
     @Environment(UpdateStore.self) private var updateStore
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @AppStorage("paperico:allow-library-chat") private var allowLibraryChat = false
     @State private var tab: Tab = .model
@@ -83,7 +85,7 @@ struct SettingsPage: View {
         let message: String
     }
 
-    private var isCompact: Bool { containerWidth < LayoutBreakpoint.settings }
+    private var isCompact: Bool { containerWidth < LayoutBreakpoint.workspace }
 
     private var llmReady: Bool {
         settingsStore.settings?.modelProfiles.first?.apiKeyConfigured ?? false
@@ -117,7 +119,15 @@ struct SettingsPage: View {
 
     var body: some View {
         WorkspaceSplitLayout(compact: isCompact, collapsed: false, temporarilyExpanded: .constant(false)) {
-            sidebarCard
+            SettingsSidebarCard(
+                isCompact: isCompact,
+                tab: $tab,
+                settingsKnown: settingsKnown,
+                llmReady: llmReady,
+                mineruReady: mineruReady,
+                llmAwaitingAuthorization: settingsStore.credentialNeedsAuthorization(.llmApiKey),
+                mineruAwaitingAuthorization: mineruMode != "local" && settingsStore.credentialNeedsAuthorization(.mineruToken)
+            )
         } content: {
             sectionCard
         }
@@ -129,100 +139,29 @@ struct SettingsPage: View {
         .onChange(of: updateStore.wantsUpdateSettings) { _, requested in
             if requested { tab = .about; updateStore.wantsUpdateSettings = false }
         }
+        .onChange(of: appStore.theme) { _, newTheme in
+            appearanceTheme = newTheme
+        }
         .overlay(alignment: .bottomTrailing) { noticeOverlay }
-    }
-
-    // MARK: sidebar
-
-    private var sidebarCard: some View {
-        GroupSidebarScroll(inset: isCompact ? 6 : 18) {
-            ForEach(Tab.allCases, id: \.self) { item in
-                Button {
-                    tab = item
-                } label: {
-                    if isCompact {
-                        Image.ic(item.icon)
-                            .font(.system(size: 16))
-                            .foregroundStyle(tab == item ? palette.accent : palette.gray500)
-                            .frame(width: 40, height: 40)
-                            .background(tab == item ? palette.accentSoft : Color.clear, in: Circle())
-                            .contentShape(Circle())
-                    } else {
-                        HStack(spacing: 7) {
-                            Image.ic(item.icon)
-                                .font(.system(size: 14))
-                                .frame(width: 22)
-                                .foregroundStyle(tab == item ? palette.accent : palette.gray500)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.label).font(.system(size: 15, weight: tab == item ? .semibold : .regular))
-                                    .foregroundStyle(tab == item ? palette.accent : palette.gray500)
-                            }
-                            Spacer(minLength: 0)
-                            Image.ic(Ic.chevronRight).font(.system(size: 12)).foregroundStyle(palette.gray400)
-                        }
-                        .padding(9)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .background(RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous).fill(tab == item ? palette.accentSoft : Color.clear))
-                        .contentShape(Rectangle())
-                    }
-                }
-                .buttonStyle(.plain)
-                .help(item.label).accessibilityLabel(item.label)
-            }
-        } footer: {
-            if !isCompact { readinessCard }
-        }
-        .liquidPanel(elevated: true)
-    }
-
-    private var readinessCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 9) {
-                Image.ic(settingsKnown && llmReady && mineruReady ? Ic.check : Ic.shieldAlert)
-                    .font(.system(size: 16))
-                    .foregroundStyle(settingsKnown && llmReady && mineruReady ? palette.success : palette.accent)
-                Text("使用前置条件").font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.gray700)
-            }
-            readinessRow("AI 模型", ready: settingsKnown ? llmReady : nil, awaitingAuthorization: settingsStore.credentialNeedsAuthorization(.llmApiKey))
-            readinessRow("PDF 解析", ready: settingsKnown ? mineruReady : nil, awaitingAuthorization: mineruMode != "local" && settingsStore.credentialNeedsAuthorization(.mineruToken))
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidInset(tint: palette.accentFaint)
     }
 
     private var settingsKnown: Bool { settingsStore.settings != nil }
 
-    /// 就绪清单行:配置完成显示绿色对勾,否则提示待配置;设置读不到时无法确认。
-    private func readinessRow(_ label: String, ready: Bool?, awaitingAuthorization: Bool = false) -> some View {
-        HStack(spacing: 6) {
-            Text(label).font(.system(size: 12.5)).foregroundStyle(palette.gray600)
-            Spacer(minLength: 0)
-            switch ready {
-            case .some(true):
-                HStack(spacing: 4) {
-                    Image.ic(Ic.check).font(.system(size: 11, weight: .semibold))
-                    Text("已就绪").font(.system(size: 12))
-                }
-                .foregroundStyle(palette.success)
-            case .some(false):
-                Text(awaitingAuthorization ? "待解锁" : "待配置").font(.system(size: 12)).foregroundStyle(palette.gray400)
-            case .none:
-                Text("无法确认").font(.system(size: 12)).foregroundStyle(palette.gray400)
-            }
-        }
-    }
-
     // MARK: content
 
     private var sectionCard: some View {
-        GeometryReader { geometry in
+        let horizontalInset = PageTitleSpec.horizontalInset(compact: containerWidth < WorkspaceLayoutSpec.contentBreakpoint)
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                sectionHeader
+                Divider()
+            }
+            .padding(.horizontal, horizontalInset)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if tab != .about && tab != .shortcuts && settingsStore.credentialsNeedAuthorization {
+                    if tab != .appearance && tab != .shortcuts && tab != .about && settingsStore.credentialsNeedAuthorization {
                         credentialAccessNotice
                     }
-                    sectionHeader
                     Group {
                         switch tab {
                         case .model: modelSection
@@ -234,29 +173,16 @@ struct SettingsPage: View {
                         }
                     }
                     sectionNotes.padding(.top, 24)
-                    // The footer shares the form's scroll content. The viewport
-                    // is a minimum height, so long forms push it below the text.
-                    Spacer(minLength: 32)
-                    if tab != .automation && tab != .about && tab != .shortcuts {
-                        HStack {
-                            ToolbarButton(title: "保存配置", icon: Ic.save, kind: .primary, busy: saving) {
-                                switch tab {
-                                case .model: saveLLM()
-                                case .parser: saveMinerU()
-                                case .appearance: saveAppearance()
-                                case .automation, .about, .shortcuts: break
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
                 }
-                .padding(.horizontal, PageTitleSpec.contentInset)
-                .padding(.top, PageTitleSpec.contentInset)
-                .padding(.bottom, 66)
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
-            }.id(tab)
-        }.frame(maxHeight: .infinity).trafficLightTopPadding(4)
+                .padding(.horizontal, horizontalInset + WorkspaceLayoutSpec.scrollShadowBleed)
+                .padding(.top, 24)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .padding(.horizontal, -WorkspaceLayoutSpec.scrollShadowBleed)
+            .id(tab)
+        }.frame(maxHeight: .infinity)
+            .padding(.top, WorkspaceLayoutSpec.topBarOffset(trafficLightClearance: trafficLightClearance))
     }
 
     private var credentialAccessNotice: some View {
@@ -264,7 +190,8 @@ struct SettingsPage: View {
             Text(settingsStore.credentialError.isEmpty
                  ? "已保存的凭据待解锁。在系统窗口中授权后，AI、PDF 解析与 MCP 共用本次读取结果。"
                  : settingsStore.credentialError)
-                .font(.system(size: 12)).foregroundStyle(palette.gray600)
+                .font(.system(size: 12.5)).lineSpacing(4).foregroundStyle(palette.gray600)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button(settingsStore.readingCredentials ? "正在解锁…" : "解锁已保存凭据") {
                 Task {
@@ -276,7 +203,14 @@ struct SettingsPage: View {
             .disabled(settingsStore.readingCredentials)
         }
         .padding(12)
-        .liquidInset(cornerRadius: CornerRadius.inset)
+        .background(
+            RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous)
+                .fill(palette.insetSurface)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous)
+                .strokeBorder(palette.hairlineBorder, lineWidth: 0.5)
+        }
         .padding(.bottom, 20)
     }
 
@@ -285,20 +219,41 @@ struct SettingsPage: View {
         let title = tab == .model ? "AI 模型连接" : tab == .parser ? "PDF 解析" : tab == .automation ? "MCP 连接" : tab.label
         let awaitingAuthorization = tab == .model ? settingsStore.credentialNeedsAuthorization(.llmApiKey) : tab == .parser && mineruMode != "local" ? settingsStore.credentialNeedsAuthorization(.mineruToken) : false
         let status = tab == .automation ? (mcpStore.running ? "运行中" : "未运行") : (configured ? "已配置" : awaitingAuthorization ? "待解锁" : "需要配置")
-        return HStack(alignment: .center, spacing: 18) {
+        let statusTint = configured ? palette.success : (awaitingAuthorization ? palette.amber : palette.gray500)
+        let showsServiceStatus = tab == .model || tab == .parser || tab == .automation
+        let canSave = tab == .model || tab == .parser || tab == .appearance
+        return HStack(alignment: .center, spacing: 12) {
             Text(title).font(PageTitleSpec.font).foregroundStyle(palette.gray900)
             Spacer(minLength: 0)
-            if tab != .about && tab != .shortcuts {
-                Label(status, systemImage: configured ? Ic.check : "exclamationmark.circle")
+            HStack(spacing: 10) {
+                if showsServiceStatus {
+                    HStack(spacing: 6) {
+                        Circle().fill(statusTint).frame(width: 6.5, height: 6.5)
+                        Text(status)
+                    }
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(configured ? palette.success : palette.gray500)
-                    .padding(.horizontal, 12).frame(height: 30)
-                    .liquidTool(tint: configured ? palette.success.opacity(0.1) : nil)
+                    .foregroundStyle(statusTint)
+                    .padding(.horizontal, 11).frame(height: 30)
+                    .background(statusTint.opacity(palette.dark ? 0.16 : 0.10), in: Capsule(style: .continuous))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(statusTint.opacity(0.24), lineWidth: 0.5)
+                    }
+                }
+                if canSave {
+                    ToolbarButton(title: "保存配置", icon: Ic.save, kind: .primary, busy: saving) {
+                        switch tab {
+                        case .model: saveLLM()
+                        case .parser: saveMinerU()
+                        case .appearance: saveAppearance()
+                        case .automation, .about, .shortcuts: break
+                        }
+                    }
+                    .keyboardShortcut("s", modifiers: .command)
+                }
             }
         }
-        .padding(.bottom, 24)
-        .overlay(alignment: .bottom) { Rectangle().fill(palette.gray200).frame(height: 1) }
-        .padding(.bottom, 31)
+        .frame(minHeight: ControlSpec.height)
     }
 
     private var notes: [String] {
@@ -323,17 +278,25 @@ struct SettingsPage: View {
                 "提供 10 个只读工具及论文资源，不会触发解析或模型调用。Paperico 需要保持运行，关闭开关会断开连接。",
                 "Token 保存在本机钥匙串。连接后可读取活动论文库中的正文、图像、方法、对话与笔记；更换 Token 后需更新客户端配置。"]
         case .about:
-            return ["自动检查每天最多一次，只检测 GitHub 的正式发布版本。有新版本时提醒，可前往发布页下载并安装。"]
+            return ["论文库、阅读进度、对话与笔记保存在本机；解析和 AI 请求由你配置的服务处理。",
+                "自动检查每天最多一次，只检测 GitHub 的正式发布版本。有新版本时提醒，可前往发布页下载并安装。"]
         }
     }
 
+    private func settingsNoteText(_ text: String, danger: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 12.5))
+            .lineSpacing(4)
+            .foregroundStyle(danger ? palette.danger : palette.gray500)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var sectionNotes: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(notes, id: \.self) { text in Text(text).fixedSize(horizontal: false, vertical: true) }
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().padding(.bottom, 6)
+            ForEach(notes, id: \.self) { text in settingsNoteText(text) }
         }
-        .font(.system(size: 12.5)).foregroundStyle(palette.gray500).lineSpacing(4)
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .liquidInset(cornerRadius: CornerRadius.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var aboutSection: some View {
@@ -343,27 +306,27 @@ struct SettingsPage: View {
                     .foregroundStyle(palette.accent).frame(width: 58, height: 58)
                 VStack(alignment: .leading, spacing: 8) {
                     PapericoWordmark().frame(width: 146, height: 32)
-                    Text("版本 \(updateStore.currentVersion) · 构建 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")")
-                        .font(.system(size: 12)).foregroundStyle(palette.gray500)
+                    settingsNoteText("版本 \(updateStore.currentVersion) · 构建 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")")
                 }
             }
-            Text("将论文原文、双语精读、逻辑链与证据问答串联在一起的 macOS 阅读工作台。")
-                .font(.system(size: 14)).foregroundStyle(palette.gray600)
-                .fixedSize(horizontal: false, vertical: true)
+            settingsNoteText("将论文原文、双语精读、逻辑链与证据问答串联在一起的 macOS 阅读工作台。")
             VStack(alignment: .leading, spacing: 14) {
-                field("开发者") { Text("juliusloon") }
-                field("开源许可") { Text("MIT License") }
+                field("开发者") {
+                    Text("juliusloon")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.gray700)
+                }
+                field("开源许可") {
+                    Text("MIT License")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.gray700)
+                }
             }
-            .font(.system(size: 14)).padding(16)
-            .liquidInset(cornerRadius: CornerRadius.inset)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { aboutLinks }
                 VStack(alignment: .leading, spacing: 10) { aboutLinks }
             }
-            Text("论文库、阅读进度、对话与笔记保存在本机；解析和 AI 请求由你配置的服务处理。")
-                .font(.system(size: 12.5)).foregroundStyle(palette.gray500)
-                .fixedSize(horizontal: false, vertical: true)
-            Rectangle().fill(palette.gray200).frame(height: 1)
+            Divider()
             VStack(alignment: .leading, spacing: 16) {
                 Text("软件更新").font(.system(size: 17, weight: .semibold)).foregroundStyle(palette.gray800)
                 Toggle("自动检查新版本", isOn: Binding(get: { updateStore.automaticallyChecks }, set: { updateStore.automaticallyChecks = $0 }))
@@ -377,14 +340,13 @@ struct SettingsPage: View {
                     }
                 }
                 if !updateStore.message.isEmpty {
-                    Text(updateStore.message).font(.system(size: 13)).foregroundStyle(updateStore.failed ? palette.danger : palette.gray600)
+                    settingsNoteText(updateStore.message, danger: updateStore.failed)
                 }
                 if let date = updateStore.lastChecked {
-                    Text("上次检查：\(date.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.system(size: 12)).foregroundStyle(palette.gray500)
+                    settingsNoteText("上次检查：\(date.formatted(date: .abbreviated, time: .shortened))")
                 }
             }
-            Text("© 2026 juliusloon").font(.system(size: 12)).foregroundStyle(palette.gray500)
+            settingsNoteText("© 2026 juliusloon")
         }
     }
 
@@ -431,7 +393,7 @@ struct SettingsPage: View {
                 .toggleStyle(.switch).disabled(mcpStore.busy)
             if mcpStore.busy { ProgressView("正在更新连接…") }
             if !mcpStore.error.isEmpty {
-                Text(mcpStore.error).font(.system(size: 13)).foregroundStyle(palette.danger)
+                settingsNoteText(mcpStore.error, danger: true)
                 if mcpStore.enabled && !mcpStore.running {
                     ToolbarButton(title: "重试连接", icon: Ic.refresh, disabled: mcpStore.busy) { mcpStore.retry() }
                 }
@@ -524,6 +486,7 @@ struct SettingsPage: View {
                 }
             }
             Toggle("允许对话参考论文库", isOn: $allowLibraryChat)
+                .toggleStyle(.switch)
         }
     }
 
@@ -575,7 +538,6 @@ struct SettingsPage: View {
                 Toggle("表格识别", isOn: $mineruEnableTable).toggleStyle(.switch).font(.system(size: 13))
                 Toggle("强制 OCR", isOn: $mineruIsOcr).toggleStyle(.switch).font(.system(size: 13))
             }
-            .padding(.horizontal, 14)
             .frame(minHeight: 52)
 
             Divider()
@@ -599,14 +561,17 @@ struct SettingsPage: View {
             field("背景透明度") {
                 HStack(spacing: 12) {
                     Slider(value: transparencyBinding, in: 0...50, step: 1)
+                        .disabled(reduceTransparency)
                         .accessibilityLabel("背景透明度")
                     TextField("百分比", value: transparencyBinding, format: .number.precision(.fractionLength(0)))
                         .textFieldStyle(.plain)
                         .multilineTextAlignment(.trailing)
                         .font(.system(size: 13))
                         .frame(width: 44)
-                        .padding(8)
+                        .padding(.horizontal, 10)
+                        .frame(height: ControlSpec.height)
                         .liquidInset(cornerRadius: ControlSpec.radius)
+                        .disabled(reduceTransparency)
                         .accessibilityLabel("背景透明度百分比")
                     Text("%").foregroundStyle(palette.gray500)
                 }
@@ -620,14 +585,21 @@ struct SettingsPage: View {
             field("玻璃透明度") {
                 HStack(spacing: 12) {
                     Slider(value: glassTransparencyBinding, in: 0...30, step: 1)
+                        .disabled(reduceTransparency)
                         .accessibilityLabel("液态玻璃组件透明度")
                     TextField("百分比", value: glassTransparencyBinding, format: .number.precision(.fractionLength(0)))
                         .textFieldStyle(.plain).multilineTextAlignment(.trailing)
                         .font(.system(size: 13)).frame(width: 44)
-                        .padding(8).liquidInset(cornerRadius: ControlSpec.radius)
+                        .padding(.horizontal, 10)
+                        .frame(height: ControlSpec.height)
+                        .liquidInset(cornerRadius: ControlSpec.radius)
+                        .disabled(reduceTransparency)
                         .accessibilityLabel("液态玻璃透明度百分比")
                     Text("%").foregroundStyle(palette.gray500)
                 }
+            }
+            if reduceTransparency {
+                settingsNoteText("系统辅助功能已开启「减少透明度」，透明度调节已锁定。")
             }
         }
     }
@@ -648,9 +620,9 @@ struct SettingsPage: View {
         } label: {
             Image.ic(Ic.penLine)
                 .font(.system(size: 12, weight: .semibold))
-                .frame(width: 24, height: 24)
+                .frame(width: 20, height: 20)
         }
-        .buttonStyle(LiquidActionButtonStyle(prominent: true, tint: previewAccent, horizontalPadding: 8, verticalPadding: 8))
+        .buttonStyle(LiquidActionButtonStyle(prominent: true, tint: previewAccent, horizontalPadding: 7, verticalPadding: 7))
         .controlSize(.large)
         .tint(previewAccent)
         .frame(width: ControlSpec.height, height: ControlSpec.height)
@@ -672,11 +644,12 @@ struct SettingsPage: View {
                     Button {
                         appearanceAccent = hex
                     } label: {
-                        RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous)
+                        let selected = appearanceAccent.caseInsensitiveCompare(hex) == .orderedSame
+                        RoundedRectangle(cornerRadius: CornerRadius.chip, style: .continuous)
                             .fill(Color(hex: hex) ?? palette.accent)
                             .overlay(
-                                RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous)
-                                    .stroke(appearanceAccent.caseInsensitiveCompare(hex) == .orderedSame ? palette.gray800 : palette.gray300, lineWidth: appearanceAccent.caseInsensitiveCompare(hex) == .orderedSame ? 2 : 1)
+                                RoundedRectangle(cornerRadius: CornerRadius.chip, style: .continuous)
+                                    .strokeBorder(selected ? palette.gray800 : palette.gray300, lineWidth: 1.5)
                                     .opacity(0.8)
                             )
                             .frame(width: 32, height: 32)
@@ -877,7 +850,8 @@ struct SettingsPage: View {
                     noticeContent(notice)
                 }
                 .padding(13)
-                .liquidPanel()
+                .liquidPanel(cornerRadius: CornerRadius.inset, elevated: true)
+                .environment(\.floatingSurface, true)
                 .frame(maxWidth: min(320, containerWidth - 40), alignment: .trailing)
                 .padding(20)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -898,6 +872,323 @@ struct SettingsPage: View {
             .buttonStyle(.plain).accessibilityLabel("关闭提示")
         }
         .foregroundStyle(notice.success ? palette.success : palette.danger)
+    }
+}
+
+private struct SettingsSidebarCard: View {
+    let isCompact: Bool
+    @Binding var tab: SettingsPage.Tab
+    let settingsKnown: Bool
+    let llmReady: Bool
+    let mineruReady: Bool
+    let llmAwaitingAuthorization: Bool
+    let mineruAwaitingAuthorization: Bool
+
+    @Environment(\.palette) private var palette
+    @Environment(\.workspaceSidebarMaxHeight) private var sidebarMaxHeight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dragIndexOffset: CGFloat = 0
+    @State private var isScrubbingRail = false
+    @State private var travelStretch: CGFloat = 0
+    @State private var tabBounce: [SettingsPage.Tab: Int] = [:]
+    @State private var stretchTask: Task<Void, Never>?
+
+    private enum RailSpec {
+        static let inset: CGFloat = 6
+        static let itemSize: CGFloat = 40
+        static let itemSpacing: CGFloat = 4
+        static let stride: CGFloat = itemSize + itemSpacing
+        static let cornerRadius: CGFloat = WorkspaceLayoutSpec.railWidth / 2
+        static let intrinsicHeight: CGFloat = CGFloat(SettingsPage.Tab.allCases.count) * itemSize
+            + CGFloat(max(0, SettingsPage.Tab.allCases.count - 1)) * itemSpacing
+            + inset * 2
+    }
+
+    private enum ExpandedSpec {
+        static let rowsHeight: CGFloat = CGFloat(SettingsPage.Tab.allCases.count) * WorkspaceLayoutSpec.sidebarRowHeight
+            + CGFloat(max(0, SettingsPage.Tab.allCases.count - 1)) * 2
+        static let preferredHeight: CGFloat = WorkspaceLayoutSpec.sidebarHeaderHeight
+            + WorkspaceLayoutSpec.sidebarInset * 2
+            + rowsHeight
+            + 12
+            + 92
+    }
+
+    var body: some View {
+        let compactHeight = min(sidebarMaxHeight, RailSpec.intrinsicHeight)
+        let expandedHeight = min(sidebarMaxHeight, ExpandedSpec.preferredHeight)
+        let targetWidth = isCompact ? WorkspaceLayoutSpec.railWidth : WorkspaceLayoutSpec.expandedSidebarWidth
+        let targetHeight = isCompact ? compactHeight : expandedHeight
+        let cornerRadius = isCompact ? RailSpec.cornerRadius : CornerRadius.floating
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        return ZStack(alignment: .topLeading) {
+            expandedSidebarContent
+                .frame(width: WorkspaceLayoutSpec.expandedSidebarWidth, height: expandedHeight, alignment: .top)
+                .opacity(isCompact ? 0 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: isCompact ? 0.12 : 0.24), value: isCompact)
+                .allowsHitTesting(!isCompact)
+                .disabled(isCompact)
+                .accessibilityHidden(isCompact)
+
+            compactRailContainer
+                .frame(width: WorkspaceLayoutSpec.railWidth, height: compactHeight, alignment: .top)
+                .opacity(isCompact ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: isCompact ? 0.24 : 0.12), value: isCompact)
+                .allowsHitTesting(isCompact)
+                .disabled(!isCompact)
+                .accessibilityHidden(!isCompact)
+        }
+        .frame(width: targetWidth, height: targetHeight, alignment: .topLeading)
+        .clipShape(shape)
+        .liquidContainerShape(cornerRadius: cornerRadius)
+        .contentShape(shape)
+        .environment(\.insideGlassPanel, true)
+        .environment(\.floatingSurface, false)
+        .environment(\.drawerSurface, false)
+        .background {
+            GlassSurface(shape: shape, tint: nil, interactive: false, bordered: true)
+                .shadow(color: palette.shadowCard, radius: 12, y: 4)
+        }
+        .animation(reduceMotion ? nil : LiquidMotion.sidebar, value: isCompact)
+        .onDisappear {
+            stretchTask?.cancel()
+            stretchTask = nil
+            travelStretch = 0
+            isScrubbingRail = false
+            dragIndexOffset = 0
+        }
+    }
+
+    private var compactRailContainer: some View {
+        ViewThatFits(in: .vertical) {
+            compactRailContent
+                .padding(RailSpec.inset)
+            ScrollView {
+                compactRailContent
+                    .padding(RailSpec.inset)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private var compactRailContent: some View {
+        let tabs = SettingsPage.Tab.allCases
+        let activeIndex = tabs.firstIndex(of: tab) ?? 0
+        let maxIndex = CGFloat(max(0, tabs.count - 1))
+        let clampedIndex = min(maxIndex, max(0, CGFloat(activeIndex) + dragIndexOffset))
+        let hoveredTab = tabs[Int(clampedIndex.rounded())]
+        let scrubStretch = isScrubbingRail ? (4 + abs(clampedIndex - clampedIndex.rounded()) * 14) : 0
+        let stretchDelta: CGFloat = reduceMotion ? 0 : max(travelStretch, scrubStretch)
+        let lensHeight = RailSpec.itemSize + stretchDelta
+        let maxY = max(0, maxIndex * RailSpec.stride + RailSpec.itemSize - lensHeight)
+        let lensY = min(max(0, clampedIndex * RailSpec.stride - stretchDelta / 2), maxY)
+        let isElevatedLens = isScrubbingRail || travelStretch > 0.05
+
+        return VStack(spacing: RailSpec.itemSpacing) {
+            ForEach(tabs, id: \.self) { item in
+                let highlighted = isScrubbingRail ? (hoveredTab == item) : (tab == item)
+                Button {
+                    selectTab(item)
+                } label: {
+                    Image.ic(item.icon)
+                        .font(.system(size: 16, weight: highlighted ? .semibold : .regular))
+                        .foregroundStyle(highlighted ? palette.accent : palette.gray700)
+                        .scaleEffect(!reduceMotion && isScrubbingRail && highlighted ? 1.08 : 1.0)
+                        .symbolEffect(.bounce, value: reduceMotion ? 0 : tabBounce[item, default: 0])
+                        .frame(width: RailSpec.itemSize, height: RailSpec.itemSize)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .contentShape(.focusEffect, Circle())
+                .help(item.label)
+                .accessibilityLabel(item.label)
+                .accessibilityAddTraits(tab == item ? .isSelected : [])
+            }
+        }
+        .background(alignment: .top) {
+            LiquidSelectionLens(shape: Capsule(style: .continuous), elevated: isElevatedLens)
+                .frame(width: RailSpec.itemSize, height: lensHeight)
+                .offset(y: lensY)
+                .allowsHitTesting(false)
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .local)
+                .onChanged { value in
+                    if !isScrubbingRail {
+                        stretchTask?.cancel()
+                        travelStretch = 0
+                    }
+                    isScrubbingRail = true
+                    dragIndexOffset = value.translation.height / RailSpec.stride
+                }
+                .onEnded { value in
+                    let targetIndex = min(tabs.count - 1, max(0, Int((CGFloat(activeIndex) + value.translation.height / RailSpec.stride).rounded())))
+                    let target = tabs[targetIndex]
+                    let commit = {
+                        isScrubbingRail = false
+                        dragIndexOffset = 0
+                        if target != tab {
+                            tab = target
+                            tabBounce[target, default: 0] += 1
+                        }
+                    }
+                    if reduceMotion { commit() }
+                    else { withAnimation(LiquidMotion.tabBar, commit) }
+                }
+        )
+    }
+
+    private var expandedSidebarContent: some View {
+        let tabs = SettingsPage.Tab.allCases
+        let activeIndex = CGFloat(tabs.firstIndex(of: tab) ?? 0)
+        let rowStride = WorkspaceLayoutSpec.sidebarRowHeight + 2
+        let stretchDelta: CGFloat = reduceMotion ? 0 : travelStretch
+        let lensHeight = WorkspaceLayoutSpec.sidebarRowHeight + stretchDelta
+        let maxY = max(0, CGFloat(max(0, tabs.count - 1)) * rowStride + WorkspaceLayoutSpec.sidebarRowHeight - lensHeight)
+        let lensY = min(max(0, activeIndex * rowStride - stretchDelta / 2), maxY)
+        let isElevatedLens = travelStretch > 0.05
+        let rowShape = Capsule(style: .continuous)
+
+        return VStack(spacing: 0) {
+            HStack {
+                Text("设置")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.gray800)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, WorkspaceLayoutSpec.sidebarInset)
+            .frame(height: WorkspaceLayoutSpec.sidebarHeaderHeight)
+
+            GroupSidebarScroll(inset: WorkspaceLayoutSpec.sidebarInset) {
+                VStack(spacing: 2) {
+                    ForEach(tabs, id: \.self) { item in
+                        Button {
+                            selectTab(item)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image.ic(item.icon)
+                                    .font(.system(size: 14))
+                                    .symbolEffect(.bounce, value: reduceMotion ? 0 : tabBounce[item, default: 0])
+                                    .frame(width: 20)
+                                Text(item.label)
+                                    .font(.system(size: 14, weight: tab == item ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .foregroundStyle(tab == item ? palette.accent : palette.gray700)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity, minHeight: WorkspaceLayoutSpec.sidebarRowHeight)
+                            .contentShape(rowShape)
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(.focusEffect, rowShape)
+                        .help(item.label)
+                        .accessibilityLabel(item.label)
+                        .accessibilityAddTraits(tab == item ? .isSelected : [])
+                    }
+                }
+                .background(alignment: .top) {
+                    LiquidSelectionLens(
+                        shape: rowShape,
+                        elevated: isElevatedLens
+                    )
+                    .frame(height: lensHeight)
+                    .offset(y: lensY)
+                    .allowsHitTesting(false)
+                }
+            } footer: {
+                readinessCard
+            }
+        }
+    }
+
+    private func selectTab(_ item: SettingsPage.Tab) {
+        let tabs = SettingsPage.Tab.allCases
+        let oldIndex = tabs.firstIndex(of: tab) ?? 0
+        let newIndex = tabs.firstIndex(of: item) ?? 0
+        guard item != tab else { return }
+        stretchTask?.cancel()
+        if reduceMotion {
+            tab = item
+            travelStretch = 0
+            return
+        }
+        let distance = min(3, abs(newIndex - oldIndex))
+        tabBounce[item, default: 0] += 1
+        withAnimation(LiquidMotion.tabBar) {
+            tab = item
+            travelStretch = 4 + CGFloat(distance) * 2.5
+        }
+        stretchTask = Task {
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            withAnimation(LiquidMotion.tabBar) {
+                travelStretch = 0
+            }
+        }
+    }
+
+    private var readinessCard: some View {
+        let cardRadius = CornerRadius.concentric(outer: CornerRadius.floating, inset: WorkspaceLayoutSpec.sidebarInset)
+        let allReady = settingsKnown && llmReady && mineruReady
+        let anyAwaiting = settingsKnown && (llmAwaitingAuthorization || mineruAwaitingAuthorization)
+        let summaryLabel = allReady ? "全部就绪" : (anyAwaiting ? "待解锁" : "待配置")
+        let summaryColor = allReady ? palette.success : (anyAwaiting ? palette.amber : palette.gray500)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("服务状态")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.gray500)
+                Spacer(minLength: 0)
+                Text(summaryLabel)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(summaryColor)
+            }
+            Divider().opacity(0.45)
+            Button { selectTab(.model) } label: {
+                readinessRow("AI 模型", ready: settingsKnown ? llmReady : nil, awaitingAuthorization: llmAwaitingAuthorization)
+            }
+            .buttonStyle(.plain)
+            Button { selectTab(.parser) } label: {
+                readinessRow("PDF 解析", ready: settingsKnown ? mineruReady : nil, awaitingAuthorization: mineruAwaitingAuthorization)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidInset(cornerRadius: cardRadius)
+    }
+
+    private func readinessRow(_ label: String, ready: Bool?, awaitingAuthorization: Bool = false) -> some View {
+        let dotColor: Color = switch ready {
+        case .some(true): palette.success
+        case .some(false): awaitingAuthorization ? palette.amber : palette.gray400
+        case .none: palette.gray400
+        }
+        let statusText: String = switch ready {
+        case .some(true): "就绪"
+        case .some(false): awaitingAuthorization ? "待解锁" : "未配置"
+        case .none: "未知"
+        }
+        let statusColor: Color = (ready == .some(false) && awaitingAuthorization) ? palette.amber : (ready == nil ? palette.gray400 : palette.gray500)
+
+        return HStack(spacing: 7) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6.5, height: 6.5)
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.gray700)
+            Spacer(minLength: 0)
+            Text(statusText)
+                .font(.system(size: 11.5))
+                .foregroundStyle(statusColor)
+        }
+        .contentShape(Rectangle())
     }
 }
 

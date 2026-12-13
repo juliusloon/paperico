@@ -1,7 +1,7 @@
 import Foundation
 
 extension PaperLibrary {
-    func chemistryContext(paperId: String, budget: Int = 5000) throws -> String {
+    func chemistryContext(paperId: String, budget: Int = 7000) throws -> String {
         let detail = try paperDetail(id: paperId, markOpened: false)
         let blocks = detail.blocks
         var result = ""
@@ -10,24 +10,45 @@ extension PaperLibrary {
         }
         let mainDocument = try sourceDocuments(paperId: paperId).first { $0.role == .main }
         for revision in try chemistryRevisions(paperId: paperId) where revision.documentId == mainDocument?.id {
-            for molecule in revision.molecules where molecule.reviewState != .rejected {
-                guard let source = revision.evidence.first(where: { $0.id == molecule.evidenceId }),
-                      let page = source.region?.pageIndex else { continue }
-                let block = blocks.first { $0.pageIdx == page && ($0.kind == "figure" || $0.kind == "table") }
-                    ?? blocks.first { $0.pageIdx == page }
-                guard let block else { continue }
-                append("[\(block.id)] 本页识别结构（页级定位，需结合原图核对）（\(molecule.reviewState.label)）\(molecule.label) 名称/标识=\(molecule.name?.value ?? "未提供") SMILES=\(molecule.smilesExpanded) 分子式=\(molecule.computedStructure?.formula ?? "不可计算")；计算值根据识别结构派生。")
+            for molecule in revision.molecules where
+                molecule.reviewState != .rejected &&
+                molecule.reviewState != .conflict &&
+                molecule.isMultiCoreMixture != true &&
+                molecule.computedStructure?.isMultiCoreMixture != true &&
+                molecule.hasPlaceholderAtom != true &&
+                molecule.computedStructure?.hasPlaceholderAtom != true {
+                var refs = molecule.handlingBlockIds?.filter { id in blocks.contains { $0.id == id } } ?? []
+                if refs.isEmpty,
+                   let source = revision.evidence.first(where: { $0.id == molecule.evidenceId }),
+                   let page = source.region?.pageIndex,
+                   let fallbackBlock = blocks.first(where: { $0.pageIdx == page && ($0.kind == "figure" || $0.kind == "table") })
+                       ?? blocks.first(where: { $0.pageIdx == page }) {
+                    refs = [fallbackBlock.id]
+                }
+                guard !refs.isEmpty else { continue }
+                let label = molecule.label.isEmpty ? "分子" : "代号 \(molecule.label)"
+                let name = molecule.name?.value ?? "未提供"
+                let role = molecule.role ?? "化合物"
+                let formula = molecule.computedStructure?.formula ?? "不可计算"
+                let mw = molecule.computedStructure?.molecularWeight.map { String(format: " MW=%.1f", $0) } ?? ""
+                let displaySmiles = molecule.computedStructure?.canonicalSmiles ?? molecule.smilesExpanded
+                let handling = molecule.experimentalHandling.map { " 实验处理=\($0.value)" } ?? ""
+                append("[\(refs.joined(separator: ","))] \(label) · 名称=\(name) · 角色=\(role)（\(molecule.reviewState.label)） 分子式=\(formula)\(mw) 简写=\(molecule.smilesUnexpanded) SMILES=\(displaySmiles)\(handling)")
             }
         }
         for document in try sourceDocuments(paperId: paperId) {
             guard document.role == .main,
-                  let analysis = try experimentAnalysis(paperId: paperId, documentId: document.id) else { continue }
-            for experiment in analysis.experiments where experiment.reviewState != .rejected {
-                let refs = experiment.blockIds.filter { id in blocks.contains { $0.id == id } }
+                  let analysis = try reactionAnalysis(paperId: paperId, documentId: document.id) else { continue }
+            for reaction in analysis.reactions where reaction.reviewState != .rejected {
+                let refs = reaction.blockIds.filter { id in blocks.contains { $0.id == id } }
                 guard !refs.isEmpty else { continue }
-                let conditions = experiment.conditions.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "；")
-                let outcomes = experiment.outcomes.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "；")
-                append("[\(refs.joined(separator: ","))] \(experiment.kind == .computational ? "计算实验" : "化学实验")（\(experiment.reviewState.label)）\(experiment.title)：\(experiment.description) 条件：\(conditions) 结果：\(outcomes)")
+                let reactants = reaction.participants.filter { $0.role == .reactant }.map { [$0.label, $0.name ?? ""].filter { !$0.isEmpty }.joined(separator: " ") }.joined(separator: " + ")
+                let products = reaction.participants.filter { $0.role == .product }.map { [$0.label, $0.name ?? ""].filter { !$0.isEmpty }.joined(separator: " ") }.joined(separator: " + ")
+                let equation = (!reactants.isEmpty || !products.isEmpty) ? " 反应式：\(reactants) → \(products)" : ""
+                let conditions = reaction.conditions.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "；")
+                let yieldInfo = reaction.yieldText.map { " 产率=\($0)" } ?? ""
+                let proc = reaction.procedureSummary.map { " 操作=\($0)" } ?? ""
+                append("[\(refs.joined(separator: ","))] 化学反应 · \(reaction.reactionType)（\(reaction.reviewState.label)）\(reaction.title)：\(reaction.summary)\(equation)\(conditions.isEmpty ? "" : " 条件：" + conditions)\(yieldInfo)\(proc)")
             }
         }
         return result

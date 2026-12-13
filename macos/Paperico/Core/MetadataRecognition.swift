@@ -72,12 +72,13 @@ enum MetadataRecognition {
         }
         let blocks = try await library.readBlocks(paperId: paperId)
         guard !blocks.isEmpty else { throw PipelineError("论文还没有解析段落，请先解析。", .parseEmpty) }
-        return try await run(blocks, actions: actions(library: library, paperId: paperId, lookup: lookup))
+        let pdfTexts = PaperMetadata.extractPDFLeadingTexts(at: await library.pdfURL(paperId))
+        return try await run(blocks, supplementalTexts: pdfTexts, actions: actions(library: library, paperId: paperId, lookup: lookup))
     }
 
-    static func run(_ blocks: [Block], actions: Actions) async throws -> Outcome {
+    static func run(_ blocks: [Block], supplementalTexts: [String] = [], actions: Actions) async throws -> Outcome {
         try Task.checkCancellation()
-        let ids = PaperMetadata.extractIdentifiers(from: blocks)
+        let ids = PaperMetadata.extractIdentifiers(from: blocks, supplementalTexts: supplementalTexts)
         guard ids.doi != nil || ids.arxivId != nil else { return .noIdentifier }
 
         // 用户手改过的记录是权威值：既不写标识符，也不写查询结果。

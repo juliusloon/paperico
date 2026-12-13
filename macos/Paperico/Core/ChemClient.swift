@@ -82,9 +82,33 @@ struct ChemClient: Sendable {
         var error: String?
     }
 
+    struct RawReactionComponent: Codable, Hashable, Sendable {
+        var moleculeRef: String?
+        var molId: String?
+        var label: String?
+        var role: String?
+    }
+
+    struct RawReaction: Codable, Hashable, Sendable {
+        var reactionId: String?
+        var schemeIndex: Int?
+        var pageIdx: Int?
+        var bboxNormalized: [Double]?
+        var reactants: [RawReactionComponent]?
+        var products: [RawReactionComponent]?
+        var conditions: [String: String]?
+        var yieldText: String?
+    }
+
     struct Result: Sendable {
         let molecules: [Molecule]
+        let reactions: [RawReaction]
         let rawData: Data
+        init(molecules: [Molecule], reactions: [RawReaction] = [], rawData: Data) {
+            self.molecules = molecules
+            self.reactions = reactions
+            self.rawData = rawData
+        }
     }
 
     struct Probe: Sendable {
@@ -199,7 +223,17 @@ struct ChemClient: Sendable {
             }
             molecules = [try decoder().decode(Molecule.self, from: data)]
         }
-        return Result(molecules: molecules, rawData: data)
+        let reactions: [RawReaction] = (try? {
+            if dictionary["reaction_summary_list"] != nil {
+                struct Wrapper: Decodable { let reactionSummaryList: [RawReaction] }
+                return try decoder().decode(Wrapper.self, from: data).reactionSummaryList
+            } else if dictionary["reactions"] != nil {
+                struct Wrapper: Decodable { let reactions: [RawReaction] }
+                return try decoder().decode(Wrapper.self, from: data).reactions
+            }
+            return []
+        }()) ?? []
+        return Result(molecules: molecules, reactions: reactions, rawData: data)
     }
 
     private func apiRequest(path: String, method: String = "GET", body: Data? = nil) async throws -> Data {

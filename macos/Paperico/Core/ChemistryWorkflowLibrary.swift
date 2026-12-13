@@ -9,33 +9,41 @@ extension PaperLibrary {
         try writeChemistryFile(value, paperId: paperId, path: "recommendations/\(value.documentId).json")
     }
 
-    func experimentAnalysis(paperId: String, documentId: String) throws -> PaperExperimentAnalysis? {
-        try readChemistryFile(paperId: paperId, path: "experiments/\(documentId).json")
+    func reactionAnalysis(paperId: String, documentId: String) throws -> PaperReactionAnalysis? {
+        try readChemistryFile(paperId: paperId, path: "reactions/\(documentId).json")
     }
 
-    func saveExperimentAnalysis(_ value: PaperExperimentAnalysis, paperId: String) throws {
+    func saveReactionAnalysis(_ value: PaperReactionAnalysis, paperId: String) throws {
         let sources = try sourceDocuments(paperId: paperId)
         guard sources.contains(where: { $0.id == value.documentId && $0.revision == value.documentRevision }) else {
-            throw PipelineError("实验分析对应的源文档已变化。")
+            throw PipelineError("反应分析对应的源文档已变化。")
         }
-        try writeChemistryFile(value, paperId: paperId, path: "experiments/\(value.documentId).json")
+        try writeChemistryFile(value, paperId: paperId, path: "reactions/\(value.documentId).json")
     }
 
-    func setExperimentReview(paperId: String, documentId: String, experimentId: String, state: ChemicalReviewState) throws {
-        guard var analysis = try experimentAnalysis(paperId: paperId, documentId: documentId),
-              let index = analysis.experiments.firstIndex(where: { $0.id == experimentId }) else { throw PipelineError("实验记录不存在。") }
-        analysis.experiments[index].reviewState = state
-        try saveExperimentAnalysis(analysis, paperId: paperId)
+    func setReactionReview(paperId: String, documentId: String, reactionId: String, state: ChemicalReviewState) throws {
+        guard var analysis = try reactionAnalysis(paperId: paperId, documentId: documentId),
+              let index = analysis.reactions.firstIndex(where: { $0.id == reactionId }) else {
+            throw PipelineError("反应记录不存在。")
+        }
+        analysis.reactions[index].reviewState = state
+        try saveReactionAnalysis(analysis, paperId: paperId)
     }
 
-    func setExperimentMolecules(paperId: String, documentId: String, experimentId: String, moleculeIds: [String]) throws {
-        guard var analysis = try experimentAnalysis(paperId: paperId, documentId: documentId),
-              let index = analysis.experiments.firstIndex(where: { $0.id == experimentId }) else { throw PipelineError("实验记录不存在。") }
-        let valid = Set(try chemistryRevisions(paperId: paperId).filter { $0.documentId == documentId }.flatMap(\.molecules).map(\.id))
-        guard Set(moleculeIds).isSubset(of: valid) else { throw PipelineError("关联分子已变化，请刷新后再试。") }
-        analysis.experiments[index].moleculeIds = Array(Set(moleculeIds)).sorted()
-        analysis.experiments[index].reviewState = .unreviewed
-        try saveExperimentAnalysis(analysis, paperId: paperId)
+    func setReactionParticipantMolecule(paperId: String, documentId: String, reactionId: String,
+                                        participantId: String, moleculeId: String?) throws {
+        guard var analysis = try reactionAnalysis(paperId: paperId, documentId: documentId),
+              let index = analysis.reactions.firstIndex(where: { $0.id == reactionId }),
+              let pIndex = analysis.reactions[index].participants.firstIndex(where: { $0.id == participantId }) else {
+            throw PipelineError("反应参与分子记录不存在。")
+        }
+        if let moleculeId {
+            let valid = Set(try chemistryRevisions(paperId: paperId).filter { $0.documentId == documentId }.flatMap(\.molecules).map(\.id))
+            guard valid.contains(moleculeId) else { throw PipelineError("关联分子已变化，请刷新后再试。") }
+        }
+        analysis.reactions[index].participants[pIndex].moleculeId = moleculeId
+        analysis.reactions[index].reviewState = .unreviewed
+        try saveReactionAnalysis(analysis, paperId: paperId)
     }
 
     func chemistryJobs(paperId: String) throws -> [ChemistryJob] {

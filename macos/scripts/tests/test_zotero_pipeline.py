@@ -28,7 +28,8 @@ class ZoteroPipelineTests(unittest.TestCase):
             package = json.loads(subprocess.check_output(["swift", "package", "--package-path", str(ROOT / "macos"), "describe", "--type", "json"], env=environment))
             core = next(target for target in package["targets"] if target["name"] == "PapericoCore")
             sources = [str(ROOT / "macos" / core["path"] / source) for source in core["sources"]]
-            sources += [str(ROOT / "macos/Paperico" / source) for source in ["Core/PaperPipeline.swift", "Stores/SettingsStore.swift", "Support/LocalPrefs.swift"]]
+            extra = [str(ROOT / "macos/Paperico" / source) for source in ["Core/PaperPipeline.swift", "Stores/SettingsStore.swift", "Support/LocalPrefs.swift"]]
+            sources = list(dict.fromkeys(sources + extra))
             sources.append(str(Path(__file__).with_name("ZoteroPipelineRegression.swift")))
             binary = work / "verify-zotero-pipeline"
             built = subprocess.run(["xcrun", "--sdk", "macosx", "swiftc", "-parse-as-library", "-o", str(binary), *sources], env=environment, capture_output=True, text=True, timeout=120)

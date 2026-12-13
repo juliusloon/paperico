@@ -6,6 +6,7 @@ struct ChatLibraryToolExecutor {
     let library: PaperLibrary
     let papers: [PaperListItem]
     let methods: [MethodIndexItem]
+    var chemistryIndex: [String: ReadingIndex] = [:]
     struct Output {
         var content: String
         var paperIds: Set<String> = []
@@ -63,7 +64,7 @@ struct ChatLibraryToolExecutor {
             case "search_library":
                 let query = try query(args), limit = try integer(args, "limit", default: 4, range: 1...20)
                 let rankingStart = Date()
-                let candidates = LibraryContextRetriever.rank(query: query, papers: papers, methods: methods, excluding: nil, limit: limit)
+                let candidates = LibraryContextRetriever.rank(query: query, papers: papers, methods: methods, excluding: nil, limit: limit, chemistryIndex: chemistryIndex)
                 rankingMilliseconds = Date().timeIntervalSince(rankingStart) * 1000
                 for candidate in candidates {
                     guard await library.paper(id: candidate.paper.id) != nil else { continue }
@@ -96,7 +97,8 @@ struct ChatLibraryToolExecutor {
                 let detail = try await library.paperDetail(id: paperId, markOpened: false)
                 try Task.checkCancellation()
                 if call.name == "resource_brief" {
-                    let content = LibraryContextRetriever.brief(detail: detail, budget: min(3000, max(0, budget - 700)), registry: &draft)
+                    let chemSummary = (try? await library.chemistryContext(paperId: paperId, budget: 900)) ?? ""
+                    let content = LibraryContextRetriever.brief(detail: detail, budget: min(3000, max(0, budget - 700)), registry: &draft, chemistrySummary: chemSummary)
                     lines.append((content, nil))
                     selectedPaperIds.insert(paperId)
                 } else if call.name == "get_paper" {
@@ -107,6 +109,9 @@ struct ChatLibraryToolExecutor {
                         lines.append(("§ " + String(entry.title.prefix(200)), nil))
                     }
                     for entity in detail.entities.prefix(20) { lines.append((String(entity.name.prefix(200)), nil)) }
+                    if let chemSummary = try? await library.chemistryContext(paperId: paperId, budget: 800), !chemSummary.isEmpty {
+                        lines.append(("【化学分子与反应】\n" + chemSummary, nil))
+                    }
                 } else {
                     let offset = try integer(args, "offset", default: 0, range: 0...Int.max)
                     let limit = try integer(args, "limit", default: 12, range: 1...12)

@@ -6,8 +6,15 @@ import Observation
 @Observable
 final class PaperPipeline {
 
+    enum RecoveryMode: Equatable, Sendable {
+        case resumeLocalResponse
+        case resumeAnalysis
+        case retranslate
+        case reparse
+    }
+
     private let library: PaperLibrary
-    private let settings: SettingsStore
+    private let settings: any PipelineSettingsProviding
     var onPaperReady: ((String) async -> Void)?
     private let session: URLSession
 
@@ -28,7 +35,7 @@ final class PaperPipeline {
     private let cloudGate = JobGate(limit: JobGateLimit.cloudParse)
     private let llmGate = JobGate(limit: JobGateLimit.llm)
 
-    init(library: PaperLibrary, settings: SettingsStore, session: URLSession = .shared) {
+    init(library: PaperLibrary, settings: any PipelineSettingsProviding, session: URLSession = .shared) {
         self.library = library
         self.settings = settings
         self.session = session
@@ -58,12 +65,88 @@ final class PaperPipeline {
     }
 
     /// 重新翻译:复用已解析的 blocks,只重跑一次全文分析。
-    func retranslate(paperId: String) {
-        spawn(paperId: paperId, mode: .retranslate)
+    func retranslate(paperId: String, resumePrevious: Bool = false) {
+        spawn(paperId: paperId, mode: .retranslate(resumePrevious: resumePrevious))
+    }
+
+    /// 非破坏性继续处理：已有解析段落时直接从断点续跑分析，否则复用 MinerU 产物继续。
+    func continueAnalysis(paperId: String) {
+        spawn(paperId: paperId, mode: .continueExisting)
+    }
+
+    /// 局部重译选中的一个或多个段落，不修改磁盘文件，由编辑器草稿暂存后再保存。
+    func retranslateBlocks(
+        paperId: String,
+        title: String,
+        targets: [Block],
+        contextBefore: Block?,
+        contextAfter: Block?
+    ) async throws -> [String: AnalysisEngine.BlockTranslationUpdate] {
+        try await waitForCredentials(paperId: paperId)
+        let llmConfig = settings.llmConfig(for: .translation)
+        guard llmConfig.isConfigured else {
+            throw PipelineError("未配置可用的模型 API，请先在设置页保存并测试连接", .llmNotConfigured)
+        }
+        return try await llmGate.withPermit {
+            try await AnalysisEngine.translateBlocks(
+                llm: llmConfig,
+                targets: targets,
+                contextBefore: contextBefore,
+                contextAfter: contextAfter,
+                title: title,
+                session: session
+            )
+        }
     }
 
     /// Recover saved model output locally without uploading or generating again.
     func recoverAnalysis(paperId: String) { spawn(paperId: paperId, mode: .recover) }
+
+    nonisolated static func recommendedRecoveryMode(
+        status: String,
+        errorCode: String?,
+        hasContentList: Bool,
+        hasBlocks: Bool,
+        hasRawResponse: Bool
+    ) -> RecoveryMode {
+        if errorCode == ErrorCode.pdfMissing.rawValue && !hasBlocks && !hasContentList {
+            return .reparse
+        }
+        if errorCode == ErrorCode.parseEmpty.rawValue && !hasBlocks {
+            return .reparse
+        }
+        if hasRawResponse && hasBlocks {
+            return .resumeLocalResponse
+        }
+        if hasBlocks || hasContentList {
+            return .resumeAnalysis
+        }
+        if status == "ready" {
+            return .retranslate
+        }
+        return .reparse
+    }
+
+    func recommendedRecoveryMode(paperId: String) async -> RecoveryMode {
+        let paper = await library.paper(id: paperId)
+        let hasContentList = MinerUClient.findContentList(in: await library.mineruOutputDir(paperId)) != nil
+        let hasBlocks = !((try? await library.readBlocks(paperId: paperId)) ?? []).isEmpty
+        var hasRawResponse = false
+        let singlePassURL = await library.analysesDir(paperId).appendingPathComponent("single_pass.json")
+        if let data = try? Data(contentsOf: singlePassURL),
+           let log = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           ["single_pass", "bounded_batches"].contains(log["mode"] as? String ?? ""),
+           let raw = log["raw_response"] as? String, !raw.isEmpty {
+            hasRawResponse = true
+        }
+        return Self.recommendedRecoveryMode(
+            status: paper?.status ?? "error",
+            errorCode: paper?.errorCode,
+            hasContentList: hasContentList,
+            hasBlocks: hasBlocks,
+            hasRawResponse: hasRawResponse
+        )
+    }
 
     func cancel(paperId: String) async {
         let task = tasks[paperId]
@@ -94,7 +177,7 @@ final class PaperPipeline {
         return paper.statusEnum.label == "未知" ? paper.status : paper.statusEnum.label
     }
 
-    private enum Mode { case full, reparse, retranslate, recover }
+    private enum Mode { case full, continueExisting, reparse, retranslate(resumePrevious: Bool), recover }
 
     private func spawn(paperId: String, mode: Mode) {
         let previous = tasks[paperId]
@@ -120,10 +203,21 @@ final class PaperPipeline {
             }
             guard !Task.isCancelled else { return }
             switch mode {
-            case .full: await self.runFullPipeline(paperId: paperId)
-            case .reparse: await self.runFullPipeline(paperId: paperId, forceReparse: true)
-            case .retranslate: await self.runRetranslate(paperId: paperId)
-            case .recover: await self.runRecovery(paperId: paperId)
+            case .full:
+                await self.runFullPipeline(paperId: paperId)
+            case .continueExisting:
+                let existingBlocks = (try? await self.library.readBlocks(paperId: paperId)) ?? []
+                if !existingBlocks.isEmpty {
+                    await self.runRetranslate(paperId: paperId, resumePrevious: true)
+                } else {
+                    await self.runFullPipeline(paperId: paperId, forceReparse: false)
+                }
+            case .reparse:
+                await self.runFullPipeline(paperId: paperId, forceReparse: true)
+            case .retranslate(let resumePrevious):
+                await self.runRetranslate(paperId: paperId, resumePrevious: resumePrevious)
+            case .recover:
+                await self.runRecovery(paperId: paperId)
             }
         }
     }
@@ -185,7 +279,7 @@ final class PaperPipeline {
                         self.updateMinerUProgress(paperId: paperId, message: "本地 MinerU 正在解析 PDF")
                         return try await MinerUClient.runLocalPipeline(
                         fileData: fileData, fileName: fileName,
-                        config: mineruConfig, outputDir: outputDir
+                        config: mineruConfig, outputDir: outputDir, session: session
                         )
                     }
                 } else {
@@ -271,8 +365,9 @@ final class PaperPipeline {
     /// 这里只提供 IO 动作；**编排决策在 `MetadataRecognition`（core target 内，可测）**，
     /// 包括"标识符先于网络落库"、"manual 记录不写"、"仅 duplicatePaper 可中断"。
     private func recognizeMetadata(paperId: String, blocks: [Block]) async throws {
+        let pdfTexts = PaperMetadata.extractPDFLeadingTexts(at: await library.pdfURL(paperId))
         let outcome = try await MetadataRecognition.run(
-            blocks, actions: MetadataRecognition.actions(library: library, paperId: paperId)
+            blocks, supplementalTexts: pdfTexts, actions: MetadataRecognition.actions(library: library, paperId: paperId)
         )
         if case .duplicate(let existing) = outcome {
             throw PipelineError("与已有论文《\(existing.displayTitle)》是同一篇（DOI / arXiv 相同，id \(existing.id)）",
@@ -280,7 +375,7 @@ final class PaperPipeline {
         }
     }
 
-    private func runRetranslate(paperId: String) async {
+    private func runRetranslate(paperId: String, resumePrevious: Bool = false) async {
         guard let paper = await library.paper(id: paperId) else { return }
         do {
             try await waitForCredentials(paperId: paperId)
@@ -296,7 +391,8 @@ final class PaperPipeline {
             try await runAnalysis(
                 paperId: paperId,
                 title: paper.title,
-                blocks: &blocks
+                blocks: &blocks,
+                resumePrevious: resumePrevious
             )
         } catch {
             await recordFailure(error, paperId: paperId)
@@ -361,9 +457,6 @@ final class PaperPipeline {
         try await library.setStatus(paperId: paperId, status: "analyzing")
         let input = analysisBlocks(blocks)
         progress[paperId] = "正在等待模型任务空位"
-        try await llmGate.acquire()
-        defer { Task { await llmGate.release() } }
-        try Task.checkCancellation()
         let library = self.library
         // Manual Continue may reuse validated translation chunks. Retranslate
         // and Reparse intentionally start fresh.
@@ -371,23 +464,41 @@ final class PaperPipeline {
         if resumePrevious, let data = try? Data(contentsOf: await library.analysesDir(paperId).appendingPathComponent("single_pass.json")) {
             resume = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         } else { resume = nil }
-        try await library.writeAnalysisRaw(paperId: paperId, name: "single_pass.json", data: [
-            "mode": "single_pass", "model": config.model, "created_at": PaperLibrary.now(),
-            "block_count": blocks.count, "state": "starting"
-        ])
         let methodGroups = await library.listMethodGroups()
         let existingMethods = try await library.methodIndex()
-        let result = try await AnalysisEngine.analyzePaper(
-            llm: config, blocks: input, title: title, methodGroups: methodGroups, existingMethods: existingMethods,
-            resumeLog: resume, session: session,
-            progress: { [weak self] completed, total in
-                await self?.updateProgress(paperId: paperId, completed: completed, total: total)
-            },
-            capture: { log in
-                // 即使模型输出截断，也保存可诊断的原始响应，不再触发补译调用。
-                try? await library.writeAnalysisRaw(paperId: paperId, name: "single_pass.json", data: log)
+        let result = try await llmGate.withPermit {
+            if resume == nil {
+                try await library.writeAnalysisRaw(paperId: paperId, name: "single_pass.json", data: [
+                    "mode": "single_pass", "model": config.model, "created_at": PaperLibrary.now(),
+                    "block_count": blocks.count, "state": "starting"
+                ])
             }
-        )
+            return try await AnalysisEngine.analyzePaper(
+                llm: config, blocks: input, title: title, methodGroups: methodGroups, existingMethods: existingMethods,
+                resumeLog: resume, session: session,
+                progress: { [weak self] completed, total in
+                    await self?.updateProgress(paperId: paperId, completed: completed, total: total)
+                },
+                capture: { log in
+                    // 即使模型输出截断，也保存可诊断的原始响应，不再触发补译调用。
+                    var merged = log
+                    if let savedNodes = resume?["completed_nodes_by_id"] as? [String: Any], !savedNodes.isEmpty {
+                        var currentNodes = merged["completed_nodes_by_id"] as? [String: Any] ?? [:]
+                        for (id, value) in savedNodes where currentNodes[id] == nil {
+                            currentNodes[id] = value
+                        }
+                        merged["completed_nodes_by_id"] = currentNodes
+                        if (merged["completed_nodes"] as? Int ?? 0) < currentNodes.count {
+                            merged["completed_nodes"] = max(currentNodes.count, resume?["completed_nodes"] as? Int ?? 0)
+                        }
+                    }
+                    if merged["state"] == nil {
+                        merged["state"] = AnalysisEngine.asString(merged["error"]).isEmpty ? "complete" : "failed"
+                    }
+                    try? await library.writeAnalysisRaw(paperId: paperId, name: "single_pass.json", data: merged)
+                }
+            )
+        }
         try await saveAnalysis(result, paperId: paperId, blocks: &blocks)
     }
 

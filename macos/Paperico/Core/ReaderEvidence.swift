@@ -3,7 +3,7 @@ import Foundation
 /// Document-scoped, current-revision links. No structure strings, PDFs or
 /// untrusted HTML need to cross into the web view.
 struct ReaderEvidence: Codable, Sendable, Equatable {
-    enum Kind: String, Codable, Sendable { case molecule, experiment }
+    enum Kind: String, Codable, Sendable { case molecule, reaction }
     let kind: Kind
     let document: String
     let item: String
@@ -13,7 +13,7 @@ struct ReaderEvidence: Codable, Sendable, Equatable {
     let source: String
 
     static func project(blocks: [Block], source: SourceDocument, revision: ChemistryRevision?,
-                        analysis: PaperExperimentAnalysis?) -> [ReaderEvidence] {
+                        analysis: PaperReactionAnalysis?) -> [ReaderEvidence] {
         let main = source.role == .main
         let valid = Set(blocks.map(\.id))
         let sourceName = main ? "正文" : source.originalFileName
@@ -36,6 +36,7 @@ struct ReaderEvidence: Codable, Sendable, Equatable {
                 var ids = Set<String>()
                 if main {
                     if let id = origin?.blockId, valid.contains(id) { ids.insert(id) }
+                    for id in molecule.handlingBlockIds ?? [] where valid.contains(id) { ids.insert(id) }
                     if let region = origin?.region, let id = figure(for: region, in: blocks) { ids.insert(id) }
                     var terms: [String] = []
                     if name.count >= 4 { terms.append(name) }
@@ -58,10 +59,10 @@ struct ReaderEvidence: Codable, Sendable, Equatable {
             }
         }
         if let analysis, analysis.documentId == source.id, analysis.documentRevision == source.revision {
-            for (i, record) in analysis.experiments.enumerated() where record.reviewState != .rejected {
-                let ids = Set(record.blockIds)
-                result.append(.init(kind: .experiment, document: source.id, item: record.id,
-                                    label: "实验 \(i + 1)", title: record.title,
+            for (i, reaction) in analysis.reactions.enumerated() where reaction.reviewState != .rejected {
+                let ids = Set(reaction.blockIds)
+                result.append(.init(kind: .reaction, document: source.id, item: reaction.id,
+                                    label: "反应 \(i + 1)", title: reaction.title,
                                     blocks: main ? blocks.filter { ids.contains($0.id) }.map(\.id) : [], source: sourceName))
             }
         }
@@ -93,7 +94,7 @@ extension PaperLibrary {
         for source in try sourceDocuments(paperId: paperId) {
             try Task.checkCancellation()
             let revision = revisions.first { $0.documentId == source.id }
-            let analysis = try experimentAnalysis(paperId: paperId, documentId: source.id)
+            let analysis = try reactionAnalysis(paperId: paperId, documentId: source.id)
             values += ReaderEvidence.project(blocks: blocks, source: source, revision: revision, analysis: analysis)
         }
         return values

@@ -24,7 +24,7 @@ struct ChatSourceCard: View {
                         Text(title.isEmpty ? (source.title ?? "引用来源") : title)
                             .font(SheetSpec.bodyFont.weight(.semibold)).foregroundStyle(palette.gray800)
                         if !error.isEmpty {
-                            Text(error).font(SheetSpec.captionFont).foregroundStyle(palette.danger)
+                            Text(error).font(SheetSpec.captionFont).foregroundStyle(palette.danger).textSelection(.enabled)
                         } else {
                             Text(text).font(SheetSpec.bodyFont).lineSpacing(4).foregroundStyle(palette.gray600)
                         }
@@ -42,6 +42,7 @@ struct ChatSourceCard: View {
             }
         }.padding(SheetSpec.padding)
             .frame(width: SheetSpec.width(preferred: 520, containerWidth: containerWidth))
+            .environment(\.insideGlassPanel, true)
             .task { await load() }
     }
     private func load() async {

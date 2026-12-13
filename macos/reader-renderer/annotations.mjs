@@ -9,15 +9,13 @@ export function attachAnnotationEditor(node, id, generatedTitle, titleElement, i
   let value = initial || {}, editor = null, editingField = null, detachNative = null;
   const actions = document.createElement('div'); actions.className = 'node-actions';
   const note = document.createElement('div'); note.className = 'node-note rich';
+  note.addEventListener('click', event => { event.stopPropagation(); begin('note'); });
   const icons = {
-    title: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>',
     note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a2 2 0 0 1 2 2v12l-4 4H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM16 21v-4h4M8 8h8M8 12h8"/></svg>'
   };
-  for (const [field, label] of [['title','编辑逻辑链'],['note','节点笔记']]) {
-    const button = document.createElement('button'); button.type = 'button'; button.className = 'node-glass-button'; button.innerHTML = icons[field];
-    button.title = label; button.setAttribute('aria-label',label);
-    button.addEventListener('click', event => { event.stopPropagation(); begin(field); }); actions.append(button);
-  }
+  const button = document.createElement('button'); button.type = 'button'; button.className = 'node-glass-button'; button.innerHTML = icons.note;
+  button.title = '节点笔记'; button.setAttribute('aria-label', '节点笔记');
+  button.addEventListener('click', event => { event.stopPropagation(); begin('note'); }); actions.append(button);
   node.append(actions,note);
   function clearActions() {
     if (window.papericoReportAnnotationActions !== reportActions) return;
@@ -28,14 +26,14 @@ export function attachAnnotationEditor(node, id, generatedTitle, titleElement, i
     if (!window.papericoNativeAnnotations || editor) { clearActions(); return; }
     const rect = actions.getBoundingClientRect();
     window.papericoReportAnnotationActions = reportActions;
-    send({type:'annotationActions',blockId:id,active:true,rect:{x:rect.x,y:rect.y,width:66,height:30}});
+    send({type:'annotationActions',blockId:id,active:true,rect:{x:rect.x,y:rect.y,width:30,height:30}});
   }
   node.addEventListener('pointerenter',reportActions);
   node.addEventListener('focusin',reportActions);
   node.addEventListener('pointerleave',event => {
     const rect = actions.getBoundingClientRect();
-    // Entering the native overlay must keep its buttons mounted under the mouse.
-    if (event.clientX >= rect.x && event.clientX <= rect.x + 66 && event.clientY >= rect.y && event.clientY <= rect.y + 30) return;
+    // Entering the native overlay must keep its button mounted under the mouse.
+    if (event.clientX >= rect.x && event.clientX <= rect.x + 30 && event.clientY >= rect.y && event.clientY <= rect.y + 30) return;
     clearActions();
   });
   function draw() {

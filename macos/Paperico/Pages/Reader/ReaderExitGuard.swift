@@ -8,56 +8,93 @@ struct ReaderExitGuard: ViewModifier {
     @State private var presentsPrompt = false
     @State private var pendingExit: (() -> Void)?
     @State private var cancelExit: (() -> Void)?
+    @State private var guardOwner = UUID()
 
     func body(content: Content) -> some View {
         content
             .background { ReaderWindowCloseBridge(shouldClose: shouldClose) }
-            .alert("保存逻辑链与节点笔记的编辑？", isPresented: $presentsPrompt) {
+            .alert(exitPromptTitle, isPresented: $presentsPrompt) {
                 Button("继续编辑", role: .cancel) { cancelExit?(); clearPending() }
                 Button("放弃编辑", role: .destructive) {
                     readerStore.discardAnnotations()
+                    readerStore.discardBodyEdits()
                     finishExit()
                 }
                 Button("保存并退出") {
                     Task {
-                        if await readerStore.saveAnnotations() { finishExit() }
+                        var ok = true
+                        if readerStore.hasUnsavedBodyEdits || readerStore.bodyEditMode {
+                            ok = await readerStore.saveBodyEdits() && ok
+                        }
+                        if ok && readerStore.hasUnsavedAnnotations {
+                            ok = await readerStore.saveAnnotations() && ok
+                        }
+                        if ok { finishExit() }
                         else { presentsPrompt = true }
                     }
                 }
             } message: {
-                Text(readerStore.annotationsError.isEmpty ? "尚有未保存的逻辑链或节点笔记。保存后，下次打开这篇论文仍可查看。" : readerStore.annotationsError)
+                Text(exitPromptMessage)
             }
             .onAppear {
+                let owner = guardOwner
                 router.navigationGuard = { destination in
-                    guard destination != router.page, readerStore.hasUnsavedAnnotations else { return true }
+                    guard destination != router.page, hasUnsavedEdits else { return true }
                     pendingExit = { router.goWithoutGuard(destination) }
                     cancelExit = nil; presentsPrompt = true
                     return false
                 }
+                PapericoAppDelegate.quitDecisionOwner = owner
                 PapericoAppDelegate.quitDecision = {
-                    guard readerStore.hasUnsavedAnnotations else { return .terminateNow }
+                    guard hasUnsavedEdits else { return .terminateNow }
+                    if let miniaturized = NSApp.windows.first(where: { $0.isMiniaturized }) {
+                        miniaturized.deminiaturize(nil)
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
                     pendingExit = { NSApp.reply(toApplicationShouldTerminate: true) }
                     cancelExit = { NSApp.reply(toApplicationShouldTerminate: false) }
                     presentsPrompt = true
                     return .terminateLater
                 }
             }
+            .onDisappear {
+                if PapericoAppDelegate.quitDecisionOwner == guardOwner {
+                    PapericoAppDelegate.quitDecision = nil
+                    PapericoAppDelegate.quitDecisionOwner = nil
+                    router.navigationGuard = nil
+                }
+                clearPending()
+            }
     }
+
+    private var hasUnsavedEdits: Bool {
+        readerStore.hasUnsavedAnnotations || readerStore.hasUnsavedBodyEdits
+    }
+
+    private var exitPromptTitle: String {
+        if readerStore.hasUnsavedBodyEdits && readerStore.hasUnsavedAnnotations {
+            return "保存正文修改与节点笔记？"
+        }
+        return readerStore.hasUnsavedBodyEdits ? "保存正文修改？" : "保存逻辑链与节点笔记的编辑？"
+    }
+
+    private var exitPromptMessage: String {
+        if !readerStore.bodyEditError.isEmpty { return readerStore.bodyEditError }
+        if !readerStore.annotationsError.isEmpty { return readerStore.annotationsError }
+        if readerStore.hasUnsavedBodyEdits {
+            return "正文中有尚未保存的文本、合并或重译修改。保存后，下次打开这篇论文会显示修改后的内容。"
+        }
+        return "尚有未保存的逻辑链或节点笔记。保存后，下次打开这篇论文仍可查看。"
+    }
+
     private func shouldClose(_ window: NSWindow) -> Bool {
-        guard readerStore.hasUnsavedAnnotations else { return true }
+        guard hasUnsavedEdits else { return true }
         pendingExit = { [weak window] in window?.performClose(nil) }
         cancelExit = nil; presentsPrompt = true
         return false
     }
     private func clearPending() { pendingExit = nil; cancelExit = nil }
     private func finishExit() { let action = pendingExit; clearPending(); action?() }
-}
-
-@MainActor final class PapericoAppDelegate: NSObject, NSApplicationDelegate {
-    static var quitDecision: (() -> NSApplication.TerminateReply)?
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        Self.quitDecision?() ?? .terminateNow
-    }
 }
 
 private struct ReaderWindowCloseBridge: NSViewRepresentable {

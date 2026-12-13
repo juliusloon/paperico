@@ -2,15 +2,22 @@ import SwiftUI
 
 /// Continuous corners keep nested surfaces visually related; icon controls use circles.
 enum CornerRadius {
+    static let floating: CGFloat = 24
     static let card: CGFloat = 20
+    static let section: CGFloat = 16
     static let inset: CGFloat = 12
     static let chip: CGFloat = 8
+
+    static func concentric(outer: CGFloat, inset: CGFloat, minimum: CGFloat = 6) -> CGFloat {
+        max(minimum, outer - inset)
+    }
 }
 
 private struct BackgroundOpacityKey: EnvironmentKey { static let defaultValue: Double = 1 }
 private struct GlassOpacityKey: EnvironmentKey { static let defaultValue: Double = 0.85 }
 private struct FloatingSurfaceKey: EnvironmentKey { static let defaultValue = false }
 private struct DrawerSurfaceKey: EnvironmentKey { static let defaultValue = false }
+private struct InsideGlassPanelKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var backgroundOpacity: Double {
         get { self[BackgroundOpacityKey.self] }
@@ -28,14 +35,18 @@ extension EnvironmentValues {
         get { self[DrawerSurfaceKey.self] }
         set { self[DrawerSurfaceKey.self] = newValue }
     }
+    var insideGlassPanel: Bool {
+        get { self[InsideGlassPanelKey.self] }
+        set { self[InsideGlassPanelKey.self] = newValue }
+    }
 }
 
 // MARK: - 桌面侧栏轨道的宽度断点
 
 /// 根布局实际宽度决定侧栏是否收起，页面内容一直保留桌面布局。
 enum LayoutBreakpoint {
-    /// 阅读器页边逻辑链自动让位给正文的宽度。
-    static let reader: CGFloat = 900
+    /// 阅读器页边逻辑链与正文并排展示所需的最小阅读区宽度。
+    static let reader: CGFloat = 560
     /// 设置侧栏自动收成图标轨道。
     static let settings: CGFloat = 800
     /// 工作台侧栏自动收成桌面的窄轨道。
@@ -58,7 +69,7 @@ extension EnvironmentValues {
 
 /// Fade only the material, never its foreground. Regular glass keeps light
 /// surfaces visible; the independent opacity preference permits full build tuning.
-struct GlassSurface<S: Shape>: View {
+struct GlassSurface<S: InsettableShape>: View {
     let shape: S
     var tint: Color? = nil
     var interactive = false
@@ -77,19 +88,39 @@ struct GlassSurface<S: Shape>: View {
         GlassGroup(spacing: 0) { material }
             .overlay {
                 if bordered {
-                    shape.stroke(palette.dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09), lineWidth: 0.5)
+                    borderStroke
                 }
             }
             .opacity(opacity)
             .background {
-                // A floating surface needs to obscure large source text behind
-                // it even while the glass itself fades. Both layers follow the
-                // component preference and disappear at full transparency.
-                if floatingSurface {
+                // Floating and drawer surfaces obscure large source text behind
+                // them while keeping regular glass translucent.
+                if !reduceTransparency && (floatingSurface || drawerSurface) {
                     shape.fill(.regularMaterial).opacity(opacity)
-                        .overlay { shape.fill(Color.white.opacity(palette.dark ? 0.08 : 0.24)).opacity(opacity) }
+                        .overlay {
+                            shape.fill(Color.white.opacity(palette.dark ? 0.08 : 0.24))
+                                .opacity(opacity)
+                        }
                 }
             }
+    }
+
+    @ViewBuilder private var borderStroke: some View {
+        if reduceTransparency {
+            shape.strokeBorder(palette.strongBorder, lineWidth: 1)
+        } else if #available(macOS 26.0, iOS 26.0, *) {
+            shape.strokeBorder(palette.hairlineBorder, lineWidth: 0.5)
+        } else {
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: palette.dark
+                        ? [Color.white.opacity(0.20), Color.white.opacity(0.05)]
+                        : [Color.white.opacity(0.55), Color.black.opacity(0.09)],
+                    startPoint: .top, endPoint: .bottom
+                ),
+                lineWidth: 0.5
+            )
+        }
     }
 
     @ViewBuilder private var material: some View {
@@ -124,11 +155,22 @@ struct GlassGroup<Content: View>: View {
 
     var body: some View {
         if #available(macOS 26.0, iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing, content: content)
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
         } else {
             content()
         }
     }
+}
+
+/// Canonical Apple spring physics shared by glass surfaces and panels.
+enum LiquidMotion {
+    static let menu: Animation = .spring(duration: 0.34, bounce: 0.08)
+    static let sidebar: Animation = .spring(duration: 0.36, bounce: 0.06)
+    static let morph: Animation = .spring(duration: 0.34, bounce: 0.08)
+    static let interactive: Animation = .spring(duration: 0.28, bounce: 0.10)
+    static let tabBar: Animation = .spring(duration: 0.42, bounce: 0.24)
 }
 
 private struct LiquidPanelModifier: ViewModifier {
@@ -137,26 +179,75 @@ private struct LiquidPanelModifier: ViewModifier {
     var elevated: Bool
     var bordered = true
     @Environment(\.palette) private var palette
+    @Environment(\.floatingSurface) private var floatingSurface
+    @Environment(\.drawerSurface) private var drawerSurface
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
     func body(content: Content) -> some View {
-        content.clipShape(shape)
+        let isFloating = elevated || floatingSurface || drawerSurface
+        let isProminentFloat = floatingSurface || drawerSurface
+        content
+            .clipShape(shape)
+            .liquidContainerShape(cornerRadius: cornerRadius)
+            .environment(\.insideGlassPanel, true)
+            .environment(\.floatingSurface, false)
+            .environment(\.drawerSurface, false)
             .background {
                 GlassSurface(shape: shape, tint: tint, bordered: bordered)
-                    .shadow(color: elevated ? Color.black.opacity(palette.dark ? 0.22 : 0.10) : .clear,
-                            radius: elevated ? 12 : 0, y: elevated ? 4 : 0)
+                    .shadow(color: isFloating ? (isProminentFloat ? palette.shadowFloat : palette.shadowCard) : .clear,
+                            radius: isFloating ? (isProminentFloat ? 18 : 12) : 0,
+                            y: isFloating ? (isProminentFloat ? 6 : 4) : 0)
             }
     }
 }
 
-struct LiquidToolModifier: ViewModifier {
+private struct LiquidInsetModifier: ViewModifier {
     var cornerRadius: CGFloat
+    var tint: Color?
+    var bordered = true
+    @Environment(\.palette) private var palette
+    @Environment(\.insideGlassPanel) private var insideGlassPanel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
+    func body(content: Content) -> some View {
+        if insideGlassPanel {
+            content
+                .clipShape(shape)
+                .liquidContainerShape(cornerRadius: cornerRadius)
+                .background {
+                    shape.fill(reduceTransparency ? palette.gray50 : palette.insetSurface)
+                        .overlay { if let tint { shape.fill(tint) } }
+                        .overlay {
+                            if bordered {
+                                shape.strokeBorder(reduceTransparency ? palette.strongBorder : palette.hairlineBorder,
+                                                   lineWidth: reduceTransparency ? 1 : 0.5)
+                            }
+                        }
+                }
+        } else {
+            content
+                .clipShape(shape)
+                .liquidContainerShape(cornerRadius: cornerRadius)
+                .environment(\.insideGlassPanel, true)
+                .environment(\.floatingSurface, false)
+                .environment(\.drawerSurface, false)
+                .background {
+                    GlassSurface(shape: shape, tint: tint, bordered: bordered)
+                }
+        }
+    }
+}
+
+struct LiquidToolModifier: ViewModifier {
     var tint: Color? = nil
+    private var shape: Capsule { Capsule(style: .continuous) }
     func body(content: Content) -> some View {
         content
-            .contentShape(.focusEffect, Capsule())
-            .background { GlassSurface(shape: Capsule(), tint: tint, interactive: true) }
+            .contentShape(.focusEffect, shape)
+            .background { GlassSurface(shape: shape, tint: tint, interactive: true) }
     }
 }
 
@@ -170,6 +261,7 @@ struct LiquidActionButtonStyle: ButtonStyle {
     @Environment(\.palette) private var palette
     @Environment(\.glassOpacity) private var glassOpacity
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -177,19 +269,28 @@ struct LiquidActionButtonStyle: ButtonStyle {
         prominent && (reduceTransparency || glassOpacity > 0.45)
     }
 
+    private var usesManualPressScale: Bool {
+        if reduceMotion { return false }
+        if #available(macOS 26.0, iOS 26.0, *), !reduceTransparency { return false }
+        return true
+    }
+
     func makeBody(configuration: Configuration) -> some View {
+        let shape = Capsule(style: .continuous)
+        let hPad = controlSize == .small ? max(8, horizontalPadding - 3) : horizontalPadding
+        let vPad = controlSize == .small ? max(4, verticalPadding - 1.5) : verticalPadding
         configuration.label
             .foregroundStyle(foreground ?? (usesProminentFill ? (tint ?? palette.accent).contrastingForeground : (prominent ? tint ?? palette.accent : palette.gray800)))
-            .padding(.horizontal, horizontalPadding).padding(.vertical, verticalPadding)
-            .contentShape([.interaction, .focusEffect], Capsule())
+            .padding(.horizontal, hPad).padding(.vertical, vPad)
+            .contentShape([.interaction, .focusEffect], shape)
             .background {
                 // Keep primary-action contrast independent of the material's
                 // tint rendering and the user's glass-opacity preference.
-                GlassSurface(shape: Capsule(), tint: prominent ? tint ?? palette.accent : nil, interactive: true)
-                    .background { if usesProminentFill { Capsule().fill(tint ?? palette.accent) } }
+                GlassSurface(shape: shape, tint: prominent ? tint ?? palette.accent : nil, interactive: true)
+                    .background { if usesProminentFill { shape.fill(tint ?? palette.accent) } }
             }
             .opacity(isEnabled ? 1 : 0.5)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .scaleEffect(configuration.isPressed && usesManualPressScale ? 0.98 : 1)
     }
 }
 
@@ -199,14 +300,25 @@ extension View {
         modifier(LiquidPanelModifier(cornerRadius: cornerRadius, tint: tint, elevated: elevated))
     }
 
-    /// Nested notices, fields and cards share regular glass and continuous corners.
+    /// Nested notices, fields and cards step down to tonal wells inside panels/sheets,
+    /// while preserving regular glass when placed directly on the window canvas.
     func liquidInset(cornerRadius: CGFloat = CornerRadius.inset, tint: Color? = nil, bordered: Bool = true) -> some View {
-        modifier(LiquidPanelModifier(cornerRadius: cornerRadius, tint: tint, elevated: false, bordered: bordered))
+        modifier(LiquidInsetModifier(cornerRadius: cornerRadius, tint: tint, bordered: bordered))
     }
 
     /// 浮动工具小件(阅读器悬浮工具条上的单件)。
-    func liquidTool(cornerRadius: CGFloat = 12, tint: Color? = nil) -> some View {
-        modifier(LiquidToolModifier(cornerRadius: cornerRadius, tint: tint))
+    func liquidTool(tint: Color? = nil) -> some View {
+        modifier(LiquidToolModifier(tint: tint))
+    }
+
+    /// Concentric container shape helper for macOS 26+ (no-op on macOS 15).
+    @ViewBuilder
+    func liquidContainerShape(cornerRadius: CGFloat) -> some View {
+        if #available(macOS 26.0, iOS 26.0, *) {
+            containerShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            self
+        }
     }
 
     /// macOS 26+ 的滚动边缘柔光；旧系统无对应效果，原样返回。
@@ -217,6 +329,84 @@ extension View {
         } else {
             self
         }
+    }
+
+    /// Translucent-glass-safe scroll edge fade mask driven by scroll offset.
+    func scrollEdgeFade(top: CGFloat = 24, bottom: CGFloat = 0) -> some View {
+        modifier(ScrollEdgeFadeModifier(top: top, bottom: bottom))
+    }
+}
+
+/// Isolated Liquid Glass selection lens rendered strictly in a background layer
+/// so foreground icons and labels are never occluded by the glass container.
+struct LiquidSelectionLens<S: InsettableShape>: View {
+    let shape: S
+    var elevated: Bool = false
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if #available(macOS 26.0, iOS 26.0, *), !reduceTransparency {
+            let lensGlass: Glass = elevated
+                ? .clear.tint(palette.accent.opacity(0.14)).interactive()
+                : .regular.tint(palette.accentSoft).interactive()
+            GlassGroup(spacing: 0) {
+                Color.clear
+                    .glassEffect(lensGlass, in: shape)
+            }
+            .overlay {
+                shape.strokeBorder(
+                    palette.accent.opacity(elevated ? 0.34 : (palette.dark ? 0.28 : 0.18)),
+                    lineWidth: 0.5
+                )
+            }
+            .shadow(color: elevated ? palette.shadowCard : .clear, radius: elevated ? 6 : 0, y: 2)
+        } else {
+            shape
+                .fill(palette.accentSoft)
+                .overlay {
+                    shape.strokeBorder(
+                        palette.accent.opacity(palette.dark ? 0.28 : 0.18),
+                        lineWidth: 0.5
+                    )
+                }
+        }
+    }
+}
+
+private struct ScrollEdgeFadeState: Equatable {
+    var top: Bool
+    var bottom: Bool
+}
+
+private struct ScrollEdgeFadeModifier: ViewModifier {
+    let top: CGFloat
+    let bottom: CGFloat
+    @State private var state = ScrollEdgeFadeState(top: false, bottom: false)
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: ScrollEdgeFadeState.self) { geo in
+                let topThreshold = -geo.contentInsets.top + 2
+                let bottomLimit = geo.contentSize.height + geo.contentInsets.bottom
+                let canScroll = bottomLimit - geo.contentInsets.top > geo.containerSize.height + 2
+                return ScrollEdgeFadeState(
+                    top: top > 0 && geo.contentOffset.y > topThreshold,
+                    bottom: bottom > 0 && canScroll && geo.contentOffset.y + geo.containerSize.height < bottomLimit - 2
+                )
+            } action: { _, next in
+                state = next
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: state.top ? top : 0)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: state.bottom ? bottom : 0)
+                }
+                .animation(.easeOut(duration: 0.18), value: state)
+            }
     }
 }
 

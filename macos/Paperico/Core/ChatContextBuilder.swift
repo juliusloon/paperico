@@ -1,21 +1,48 @@
 import Foundation
 
 enum ChatCitation {
-    struct Match: Equatable {
+    struct Match: Equatable, Sendable {
         let blockId: String
         let range: NSRange
     }
-    static func matches(in text: String, validIds: Set<String>) -> [Match] {
+
+    struct GroupMatch: Equatable, Sendable {
+        let range: NSRange
+        let matches: [Match]
+
+        var blockIds: [String] { matches.map(\.blockId) }
+    }
+
+    static func groups(in text: String, validIds: Set<String>) -> [GroupMatch] {
         guard !validIds.isEmpty,
-              let regex = try? NSRegularExpression(pattern: #"\[([A-Za-z0-9][A-Za-z0-9_-]{0,100})\]"#) else { return [] }
+              let groupRegex = try? NSRegularExpression(pattern: #"\[([A-Za-z0-9][A-Za-z0-9_-]{0,100}(?:\s*,\s*[A-Za-z0-9][A-Za-z0-9_-]{0,100})*)\]"#),
+              let tokenRegex = try? NSRegularExpression(pattern: #"[A-Za-z0-9][A-Za-z0-9_-]{0,100}"#) else { return [] }
         let source = text as NSString
+        let fullRange = NSRange(location: 0, length: source.length)
         let codeRanges = (try? NSRegularExpression(pattern: #"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`+[^`\n]*(?:`+|$)"#))?
-            .matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range) ?? []
-        return regex.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
-            guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { return nil }
-            let id = source.substring(with: match.range(at: 1))
-            return validIds.contains(id) ? Match(blockId: id, range: match.range) : nil
+            .matches(in: text, range: fullRange).map(\.range) ?? []
+
+        return groupRegex.matches(in: text, range: fullRange).compactMap { groupResult in
+            let groupRange = groupResult.range
+            guard !codeRanges.contains(where: { NSIntersectionRange($0, groupRange).length > 0 }) else {
+                return nil
+            }
+            let tokenResults = tokenRegex.matches(in: text, range: groupResult.range(at: 1))
+            guard !tokenResults.isEmpty else { return nil }
+
+            let isSingleToken = tokenResults.count == 1
+            let resolved: [Match] = tokenResults.compactMap { tokenResult in
+                let id = source.substring(with: tokenResult.range)
+                guard !id.allSatisfy(\.isNumber), validIds.contains(id) else { return nil }
+                return Match(blockId: id, range: isSingleToken ? groupRange : tokenResult.range)
+            }
+            guard !resolved.isEmpty else { return nil }
+            return GroupMatch(range: groupRange, matches: resolved)
         }
+    }
+
+    static func matches(in text: String, validIds: Set<String>) -> [Match] {
+        groups(in: text, validIds: validIds).flatMap(\.matches)
     }
 }
 
@@ -23,7 +50,7 @@ enum ChatCitation {
 ///
 /// 截断只发生在完整语义行上;章节标题永远保留。行形:
 ///   逻辑链   `角色 · [b00xx] 一句话；[b00xx] 一句话`
-///   方法索引 `Name(CATEGORY) → [b00xx,b00yy]`
+///   方法索引 `Name(CATEGORY) → [b00xx][b00yy]`
 enum ChatContextBuilder {
 
     static let logicChainBudget = 6000
@@ -96,7 +123,8 @@ enum ChatContextBuilder {
             let overflow = entity.blockRefs.count > shown.count ? "…(+\(entity.blockRefs.count - shown.count))" : ""
             let name = entity.name.isEmpty ? "?" : entity.name
             let category = entity.category.isEmpty ? "OTHER" : entity.category
-            lines.append("\(name)(\(category)) → [\(shown.joined(separator: ","))]\(overflow)")
+            let refsText = shown.map { "[\($0)]" }.joined()
+            lines.append("\(name)(\(category)) → \(refsText)\(overflow)")
         }
         return lines.joined(separator: "\n")
     }

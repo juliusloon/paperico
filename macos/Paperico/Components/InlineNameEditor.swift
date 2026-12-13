@@ -17,13 +17,13 @@ struct InlineNameEditor: View {
         HStack(spacing: 6) {
             TextField(prompt, text: $name, axis: .vertical)
                 .font(.system(size: fontSize, weight: fontWeight)).textFieldStyle(.plain).lineLimit(lineLimit)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: ControlSpec.compactHeight, alignment: .leading)
                 .liquidInset(cornerRadius: CornerRadius.inset)
                 .focused($focused).accessibilityLabel(prompt).onSubmit(save)
-            PillIconButton(title: confirmTitle, icon: Ic.check, active: true, size: 30, action: save)
+            PillIconButton(title: confirmTitle, icon: Ic.check, active: true, size: ControlSpec.compactHeight, action: save)
                 .disabled(!valid || busy)
-            PillIconButton(title: "取消", icon: Ic.close, size: 30, action: onCancel).disabled(busy)
+            PillIconButton(title: "取消", icon: Ic.close, size: ControlSpec.compactHeight, action: onCancel).disabled(busy)
         }
         .disabled(busy)
         .onAppear { focused = true }

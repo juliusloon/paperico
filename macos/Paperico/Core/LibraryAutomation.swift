@@ -60,6 +60,14 @@ private struct AutomationBrief: Encodable {
     let budget: [String: Int]
 }
 
+private struct AutomationChemistry: Encodable {
+    let paperId: String
+    let molecules: [MoleculeOccurrence]
+    let evidence: [SourceEvidence]
+    let reactions: [ChemicalReaction]
+    let conflictCount: Int
+}
+
 struct AutomationError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
@@ -84,8 +92,8 @@ extension PaperLibrary {
                 throw AutomationError("search_methods 需要非空 query。")
             }
             return try automationEncode(args.page(methodIndex(projectId: args.projectId, category: args.category, q: args.query)))
-        case "get_paper", "get_blocks", "get_block", "get_figure", "get_notes",
-             "resource_blocks", "resource_chat", "resource_notes", "resource_brief":
+        case "get_paper", "get_blocks", "get_block", "get_figure", "get_notes", "get_chemistry",
+             "resource_blocks", "resource_chat", "resource_notes", "resource_brief", "resource_chemistry":
             let paperId = try args.identifier(args.paperId)
             // Never expose retained files for trashed/permanently deleted papers.
             guard paper(id: paperId) != nil else { throw AutomationError("论文不存在或已移入回收站。") }
@@ -126,6 +134,30 @@ extension PaperLibrary {
                 }
                 return result
             case "get_notes": return try automationEncode(args.page(notes(paperId: paperId)))
+            case "get_chemistry", "resource_chemistry":
+                let sources = try sourceDocuments(paperId: paperId)
+                let validDocVersions = Set(sources.map { "\($0.id)|\($0.revision)" })
+                let revisions = try chemistryRevisions(paperId: paperId).filter {
+                    validDocVersions.isEmpty || validDocVersions.contains("\($0.documentId)|\($0.documentRevision)")
+                }
+                let activeMolecules = revisions.flatMap(\.molecules).filter { $0.reviewState != .rejected }
+                let evidenceIds = Set(activeMolecules.map(\.evidenceId))
+                let activeEvidence = revisions.flatMap(\.evidence).filter { evidenceIds.contains($0.id) }
+                var activeReactions: [ChemicalReaction] = []
+                for source in sources {
+                    if let analysis = try reactionAnalysis(paperId: paperId, documentId: source.id),
+                       analysis.documentRevision == source.revision {
+                        activeReactions += analysis.reactions.filter { $0.reviewState != .rejected }
+                    }
+                }
+                let conflictCount = activeMolecules.filter { $0.reviewState == .conflict }.count
+                return try automationEncode(AutomationChemistry(
+                    paperId: paperId,
+                    molecules: activeMolecules,
+                    evidence: activeEvidence,
+                    reactions: activeReactions,
+                    conflictCount: conflictCount
+                ))
             case "resource_brief":
                 // Same compressed context the in-app chat uses — one implementation,
                 // two consumers. Reading this before `blocks` is the recommended path.

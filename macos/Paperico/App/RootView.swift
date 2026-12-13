@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Root layout (mirrors App.tsx): routed pages;每页自带工作台导航
-/// (所有宽度均贴底左侧,紧凑宽度收成圆钮)。
+/// Root layout (mirrors App.tsx): routed pages + one persistent global workspace menu
+/// owned outside page transitions so switching pages never reloads the menu.
 struct RootView: View {
     @Environment(\.palette) private var palette
     @Environment(\.backgroundOpacity) private var backgroundOpacity
@@ -13,6 +13,9 @@ struct RootView: View {
     @Environment(UpdateStore.self) private var updateStore
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     var body: some View {
         GeometryReader { geo in
@@ -24,14 +27,17 @@ struct RootView: View {
                         // A route owns its layout; only its opacity participates
                         // in navigation, rather than interpolating page geometry.
                         .transition(.opacity)
-                        .id(router.workspace)
+                        .id(router.viewIdentity)
                         .disabled(router.libraryManagement != nil)
                         .accessibilityHidden(router.libraryManagement != nil)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .overlayPreferenceValue(WorkspaceMenuPreferenceKey.self) { requests in
-                WorkspaceMenuOverlay(requests: router.libraryManagement == nil ? requests : [])
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: router.page)
+            .overlay(alignment: .bottomLeading) {
+                if appModel.ready {
+                    GlobalWorkspaceMenu(containerSize: geo.size)
+                }
             }
             .overlay {
                 if let section = router.libraryManagement {
@@ -41,7 +47,6 @@ struct RootView: View {
             .environment(\.containerWidth, geo.size.width)
             // 红绿灯留白:单一来源,页面用 trafficLightTopPadding() 消费。
             .environment(\.trafficLightClearance, topClearance)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: router.page)
         }
         #if os(macOS)
         // 顶栏收窄:系统在 hiddenTitleBar 下仍保留 ~32pt 顶部安全区,连同页面补白
@@ -55,13 +60,13 @@ struct RootView: View {
         // The native window draws the canvas, including its rounded edges.
         .background(Color.clear)
         #else
-        .background(palette.appBase.opacity(reduceTransparency ? 1 : backgroundOpacity))
+        .background(palette.windowCanvas.opacity(reduceTransparency ? 1 : backgroundOpacity))
         #endif
         // 主题/强调色切换的全局交叉淡化:palette 变化牵动的所有颜色(背景、文字、
         // 描边、卡片)在同一事务里过渡,而不是一帧硬切。appBase 捕捉明暗翻转,
         // accent 捕捉换色;树内其他 .animation(value:) 各有 value 门控,不会冲突。
-        .animation(.easeInOut(duration: 0.2), value: palette.appBase)
-        .animation(.easeInOut(duration: 0.2), value: palette.accent)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: palette.appBase)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: palette.accent)
         .task { await appModel.bootstrap(); await updateStore.check() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await updateStore.check() } }
@@ -78,7 +83,14 @@ struct RootView: View {
         .onAppear {
             appModel.systemIsDark = colorScheme == .dark
             AppBootstrap.install()
+            #if os(macOS)
+            let open = openWindow
+            PapericoAppDelegate.openWorkspaceWindow = { open(id: "workspace") }
+            #endif
             applyWindowChrome()
+            #if os(macOS)
+            DispatchQueue.main.async { applyWindowChrome() }
+            #endif
         }
         // 主题切换时同步刷新窗口背景,避免深色模式下出现系统灰色的窗口底色接缝。
         .onChange(of: palette.appBase) { _, _ in applyWindowChrome() }
@@ -93,7 +105,7 @@ struct RootView: View {
 
     @ViewBuilder private var routedPage: some View {
         switch router.page {
-        case .home, .library, .relations, .experiments: LibraryPage()
+        case .library, .relations, .reactions: LibraryPage()
         case .methods: MethodsPage()
         case .settings: SettingsPage()
         case .reader(let paperId): ReaderPage(paperId: paperId)
@@ -134,7 +146,7 @@ struct RootView: View {
 
     private func applyWindowChrome() {
         #if os(macOS)
-        WindowChrome.applyToAll(baseColor: NSColor(palette.dark ? palette.appBase : palette.gray50), opacity: reduceTransparency ? 1 : backgroundOpacity)
+        WindowChrome.applyToAll(baseColor: NSColor(palette.windowCanvas), opacity: reduceTransparency ? 1 : backgroundOpacity)
         #endif
     }
 }

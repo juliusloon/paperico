@@ -108,7 +108,17 @@ struct MoleculeOccurrence: Codable, Hashable, Identifiable, Sendable {
     var computedStructure: ChemicalStructure? = nil
     var labelOrigin: ChemicalFieldOrigin? = nil
     var name: ChemicalField? = nil
+    var role: String? = nil
+    var experimentalHandling: ChemicalField? = nil
+    var handlingBlockIds: [String]? = nil
     var reviewState: ChemicalReviewState = .unreviewed
+    var structureSource: String? = nil
+    var structureConflict: String? = nil
+    var fragmentCount: Int? = nil
+    var isMultiCoreMixture: Bool? = nil
+    var parentCanonicalSmiles: String? = nil
+    var parentInchiKey: String? = nil
+    var hasPlaceholderAtom: Bool? = nil
 }
 
 struct ReactionParticipant: Codable, Hashable, Identifiable, Sendable {

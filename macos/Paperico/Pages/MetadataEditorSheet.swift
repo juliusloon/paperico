@@ -27,14 +27,13 @@ struct MetadataEditorSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SheetSpec.spacing) {
             Text("编辑论文元数据").font(SheetSpec.titleFont).foregroundStyle(palette.gray900)
-            VStack(spacing: 10) {
-                field("标题", text: $title, placeholder: "论文标题")
-                field("作者", text: $authors, placeholder: "多位作者以逗号分隔")
-                field("年份", text: $year, placeholder: "出版年份（可选）")
-                field("期刊 / 会议", text: $venue, placeholder: "期刊或会议名称（可选）")
-                field("DOI", text: $doi, placeholder: "DOI（可选）")
-                field("arXiv ID", text: $arxiv, placeholder: "arXiv ID（可选）")
-            }.disabled(saving)
+            ViewThatFits(in: .vertical) {
+                formFields
+                ScrollView {
+                    formFields
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
             Text("保存后标记为手动，自动识别与分析会保留这些信息。")
                 .font(SheetSpec.captionFont).foregroundStyle(palette.gray500)
                 .fixedSize(horizontal: false, vertical: true)
@@ -55,13 +54,28 @@ struct MetadataEditorSheet: View {
         .foregroundStyle(palette.gray800)
         .padding(SheetSpec.padding)
         .frame(width: SheetSpec.width(preferred: 520, containerWidth: containerWidth))
+        .environment(\.insideGlassPanel, true)
         .interactiveDismissDisabled(saving)
+    }
+
+    private var formFields: some View {
+        VStack(spacing: 10) {
+            field("标题", text: $title, placeholder: "论文标题")
+            field("作者", text: $authors, placeholder: "多位作者以逗号分隔")
+            field("年份", text: $year, placeholder: "出版年份（可选）")
+            field("期刊 / 会议", text: $venue, placeholder: "期刊或会议名称（可选）")
+            field("DOI", text: $doi, placeholder: "DOI（可选）")
+            field("arXiv ID", text: $arxiv, placeholder: "arXiv ID（可选）")
+        }
+        .disabled(saving)
     }
 
     private func field(_ label: String, text: Binding<String>, placeholder: String) -> some View {
         HStack(spacing: 12) {
             Text(label).font(SheetSpec.bodyFont).foregroundStyle(palette.gray600)
-                .frame(width: 82, alignment: .leading)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 88, alignment: .leading)
             FormTextField(text: text, placeholder: placeholder)
                 .accessibilityLabel(label)
         }

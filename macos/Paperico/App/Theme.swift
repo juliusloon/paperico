@@ -7,6 +7,7 @@ import SwiftUI
 /// Translucent accent layers: 12% (light) / 19% (dark);
 /// `accentFaint` = 5% / 8%.
 struct Palette {
+    let isDark: Bool
     var accent: Color
     var accentSoft: Color
     var accentFaint: Color
@@ -29,6 +30,7 @@ struct Palette {
     static func defaultLight(accentHex: String) -> Palette {
         let accent = Color(hex: accentHex) ?? Color(hex: "#275DCE")!
         return Palette(
+            isDark: false,
             accent: accent,
             accentSoft: accent.opacity(0.12),
             accentFaint: accent.opacity(0.05),
@@ -54,6 +56,7 @@ struct Palette {
         let userAccent = Color(hex: accentHex) ?? Color(hex: "#2F6FED")!
         let accent = userAccent.mix(with: Color(hex: "#f4f6fa")!, ratio: 0.82)
         return Palette(
+            isDark: true,
             accent: accent,
             accentSoft: accent.opacity(0.19),
             accentFaint: accent.opacity(0.08),
@@ -142,14 +145,26 @@ extension Palette {
     /// Use the ink with the higher WCAG contrast against the actual accent.
     var accentForeground: Color { accent.contrastingForeground }
 
+    /// Actual window canvas surface (light uses subtle gray50, dark uses appBase).
+    var windowCanvas: Color { isDark ? appBase : gray50 }
+
     /// Nested content needs only a subtle tonal layer over the glass panel.
-    var insetSurface: Color { dark ? Color.white.opacity(0.045) : Color.black.opacity(0.025) }
+    var insetSurface: Color { isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.032) }
+
+    /// Crisp hairline rim for panels, tonal insets, and tables.
+    var hairlineBorder: Color { isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.085) }
+
+    /// Higher-contrast border for reduce-transparency fallback and focused surfaces.
+    var strongBorder: Color { isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14) }
+
+    /// Translucent inline code/math pill surface (distinct static values for PaperMarkdown cache key).
+    var inlineCodeSurface: Color { isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.055) }
 
     /// --shadow-card
-    var shadowCard: Color { dark ? Color.black.opacity(0.18) : Color(hex: "#141820")!.opacity(0.055) }
+    var shadowCard: Color { isDark ? Color.black.opacity(0.28) : Color(hex: "#141820")!.opacity(0.07) }
     /// --shadow-float
-    var shadowFloat: Color { dark ? Color.black.opacity(0.22) : Color(hex: "#141820")!.opacity(0.07) }
-    var dark: Bool { !gray0.isLight }
+    var shadowFloat: Color { isDark ? Color.black.opacity(0.42) : Color(hex: "#141820")!.opacity(0.12) }
+    var dark: Bool { isDark }
 }
 
 extension Color {
@@ -176,10 +191,8 @@ extension Color {
 
     /// Choose the higher-contrast ink for small labels on accent-filled controls.
     var contrastingForeground: Color {
-        let luminance = relativeLuminance
-        let whiteContrast = 1.05 / (luminance + 0.05)
-        let blackContrast = (luminance + 0.05) / 0.05
-        return whiteContrast >= blackContrast ? .white : .black
+        let whiteContrast = 1.05 / (relativeLuminance + 0.05)
+        return whiteContrast >= 3.0 ? .white : .black
     }
 
     var isLight: Bool {

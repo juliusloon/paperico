@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os
 
 /// 数据目录布局(非隔离,视图层可同步取本地文件 URL)。
 struct LibraryLayout: Sendable {
@@ -47,6 +48,8 @@ actor PaperLibrary {
     private var index = LibraryIndex()
     private var committedIndex = LibraryIndex()
     private var loaded = false
+    private var cachedMethodGrouped: [String: [(entity: MethodEntity, paperId: String)]]?
+    private var cachedReadingIndexes: [String: (stamp: String, value: ReadingIndex)] = [:]
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
@@ -125,6 +128,7 @@ actor PaperLibrary {
     }
 
     private func persistIndex() throws {
+        syncProjectPaperCounts()
         do {
             try LibraryFiles.writeJSON(index, to: libraryFile, encoder: encoder)
             committedIndex = index
@@ -132,6 +136,54 @@ actor PaperLibrary {
             index = committedIndex
             throw error
         }
+    }
+
+    private func syncProjectPaperCounts() {
+        for i in index.projects.indices {
+            let scope = collectionScope(index.projects[i].id)
+            index.projects[i].paperCount = index.papers.filter { !$0.collectionIds.isDisjoint(with: scope) }.count
+        }
+    }
+
+    private func invalidateMethodIndexCache() {
+        cachedMethodGrouped = nil
+    }
+
+    private func invalidateReadingIndexCache(paperId: String? = nil) {
+        if let paperId {
+            cachedReadingIndexes.removeValue(forKey: paperId)
+        } else {
+            cachedReadingIndexes.removeAll()
+        }
+    }
+
+    private func readingIndexStamp(_ id: String) -> String {
+        let fm = FileManager.default
+        let dir = paperDir(id)
+        let chem = dir.appendingPathComponent("chem", isDirectory: true)
+        let paths = [
+            entitiesFile(id),
+            dir.appendingPathComponent("sources.json"),
+            chem.appendingPathComponent("current.json"),
+            chem.appendingPathComponent("reactions"),
+            chem.appendingPathComponent("recommendations")
+        ]
+        return paths.map { url -> String in
+            let attrs = try? fm.attributesOfItem(atPath: url.path)
+            let date = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return "\(date)"
+        }.joined(separator: "|")
+    }
+
+    /// Cached variant of `readingIndex(_:)` keyed by file modification stamps so library views avoid redundant JSON decodes.
+    func readingIndexCached(_ id: String) throws -> ReadingIndex {
+        let stamp = readingIndexStamp(id)
+        if let cached = cachedReadingIndexes[id], cached.stamp == stamp {
+            return cached.value
+        }
+        let fresh = try readingIndex(id)
+        cachedReadingIndexes[id] = (stamp, fresh)
+        return fresh
     }
 
     private func requirePaper(_ id: String) throws {
@@ -320,6 +372,8 @@ actor PaperLibrary {
         index.shaByPaperId[id] = digest
 
         index.papers.insert(paper, at: 0)
+        invalidateMethodIndexCache()
+        invalidateReadingIndexCache(paperId: id)
         try persistIndex()
         return paper
     }
@@ -334,6 +388,8 @@ actor PaperLibrary {
         paper.originalFileName = String(urlString.split(separator: "/").last?.prefix(100) ?? "")
         index.sourceUrlByPaperId[id] = urlString
         index.papers.insert(paper, at: 0)
+        invalidateMethodIndexCache()
+        invalidateReadingIndexCache(paperId: id)
         try persistIndex()
         return paper
     }
@@ -483,9 +539,134 @@ actor PaperLibrary {
         try LibraryFiles.writeJSON(blocks, to: blocksFile(paperId), encoder: encoder)
     }
 
+    /// Persist user-edited blocks and cleanly remap or prune downstream references
+    /// (methods, margin annotations, chemistry evidence, and reaction records).
+    func saveEditedBlocks(paperId: String, blocks: [Block], remappedBlockIds: [String: String] = [:]) throws {
+        try requirePaper(paperId)
+        try LibraryFiles.writeJSON(blocks, to: blocksFile(paperId), encoder: encoder)
+
+        let surviving = Set(blocks.map(\.id))
+        func resolve(_ id: String) -> String? {
+            var current = id
+            var visited = Set<String>()
+            while let next = remappedBlockIds[current], visited.insert(current).inserted {
+                current = next
+            }
+            return surviving.contains(current) ? current : nil
+        }
+
+        // 1. Method entity block references
+        let currentEntities = try readEntities(paperId: paperId)
+        var updatedEntities = currentEntities
+        var entitiesChanged = false
+        for i in updatedEntities.indices {
+            var seen = Set<String>()
+            let mapped = updatedEntities[i].blockRefs.compactMap(resolve).filter { seen.insert($0).inserted }
+            if mapped != updatedEntities[i].blockRefs {
+                updatedEntities[i].blockRefs = mapped
+                entitiesChanged = true
+            }
+        }
+        if entitiesChanged {
+            try LibraryFiles.writeJSON(updatedEntities, to: entitiesFile(paperId), encoder: encoder)
+            invalidateMethodIndexCache()
+            invalidateReadingIndexCache(paperId: paperId)
+        }
+
+        // 2. Margin outline/note annotations (preserve block order deterministically)
+        let existingAnnotations = try readerAnnotations(paperId: paperId)
+        if !existingAnnotations.isEmpty {
+            var remappedAnnotations: [String: ReaderNodeAnnotation] = [:]
+            let orderById = Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, $0.order) })
+            let sortedKeys = existingAnnotations.keys.sorted { lhs, rhs in
+                let lhsDirect = resolve(lhs) == lhs
+                let rhsDirect = resolve(rhs) == rhs
+                if lhsDirect != rhsDirect { return lhsDirect }
+                let lo = orderById[lhs] ?? Int.max
+                let ro = orderById[rhs] ?? Int.max
+                return lo != ro ? lo < ro : lhs < rhs
+            }
+            for blockId in sortedKeys {
+                guard let entry = existingAnnotations[blockId],
+                      let targetId = resolve(blockId), !entry.isEmpty else { continue }
+                if var existing = remappedAnnotations[targetId] {
+                    if (existing.title ?? "").isEmpty, let title = entry.title, !title.isEmpty {
+                        existing.title = title
+                    }
+                    if !entry.note.isEmpty {
+                        existing.note = existing.note.isEmpty ? entry.note : "\(existing.note)\n\n\(entry.note)"
+                    }
+                    remappedAnnotations[targetId] = existing
+                } else {
+                    remappedAnnotations[targetId] = entry
+                }
+            }
+            if remappedAnnotations != existingAnnotations {
+                try saveReaderAnnotations(paperId: paperId, annotations: remappedAnnotations)
+            }
+        }
+
+        // 3. Chemistry revisions (evidence blockIds & molecule handlingBlockIds)
+        if let revisions = try? chemistryRevisions(paperId: paperId) {
+            for revision in revisions {
+                var updated = revision
+                var changed = false
+                for i in updated.evidence.indices {
+                    if let blockId = updated.evidence[i].blockId {
+                        let next = resolve(blockId)
+                        if next != blockId {
+                            updated.evidence[i].blockId = next
+                            changed = true
+                        }
+                    }
+                }
+                for i in updated.molecules.indices {
+                    if let handlingIds = updated.molecules[i].handlingBlockIds {
+                        var seen = Set<String>()
+                        let next = handlingIds.compactMap(resolve).filter { seen.insert($0).inserted }
+                        if next != handlingIds {
+                            updated.molecules[i].handlingBlockIds = next.isEmpty ? nil : next
+                            changed = true
+                        }
+                    }
+                }
+                if changed {
+                    let rawURL = paperDir(paperId).appendingPathComponent("chem/revisions/\(revision.id)/raw.json")
+                    if let rawData = try? Data(contentsOf: rawURL) {
+                        updated.id = UUID().uuidString.lowercased()
+                        updated.createdAt = Self.now()
+                        try? saveChemistryRevision(updated, rawData: rawData, paperId: paperId)
+                    }
+                }
+            }
+        }
+
+        // 4. Chemical reaction blockIds
+        if let sources = try? sourceDocuments(paperId: paperId) {
+            for doc in sources {
+                if var analysis = try? reactionAnalysis(paperId: paperId, documentId: doc.id) {
+                    var changed = false
+                    for i in analysis.reactions.indices {
+                        var seen = Set<String>()
+                        let next = analysis.reactions[i].blockIds.compactMap(resolve).filter { seen.insert($0).inserted }
+                        if next != analysis.reactions[i].blockIds {
+                            analysis.reactions[i].blockIds = next
+                            changed = true
+                        }
+                    }
+                    if changed {
+                        try? saveReactionAnalysis(analysis, paperId: paperId)
+                    }
+                }
+            }
+        }
+    }
+
     func writeEntities(paperId: String, entities: [MethodEntity]) throws {
         try requirePaper(paperId)
         try LibraryFiles.writeJSON(entities, to: entitiesFile(paperId), encoder: encoder)
+        invalidateMethodIndexCache()
+        invalidateReadingIndexCache(paperId: paperId)
         let newKeys = Set(entities.map(\.canonicalKey)).filter { index.methodAddedAt[$0] == nil }
         let newCategories = Set(entities.filter { !index.hiddenMethods.contains(methodKey($0.canonicalKey)) }
             .map { index.methodContent[methodKey($0.canonicalKey)]?.category ?? $0.category })
@@ -573,6 +754,8 @@ actor PaperLibrary {
         guard let record = paper(id: id) else { return }
         index.trash.insert(TrashedPaper(paper: record, deletedAt: Self.now()), at: 0)
         index.papers.removeAll { $0.id == id }
+        invalidateMethodIndexCache()
+        invalidateReadingIndexCache(paperId: id)
         try persistIndex()
     }
 
@@ -671,6 +854,8 @@ actor PaperLibrary {
         }
         index.papers.insert(record, at: 0)
         index.trash.removeAll { $0.id == id }
+        invalidateMethodIndexCache()
+        invalidateReadingIndexCache(paperId: id)
         try persistIndex()
     }
 
@@ -692,14 +877,21 @@ actor PaperLibrary {
     func methodIndex(projectId: String? = nil, category: String? = nil, q: String? = nil) throws -> [MethodIndexItem] {
         // User index edits remain separate from the paper's extracted evidence.
         // Aliases combine sources before applying category/search filters.
-        var grouped: [String: [(entity: MethodEntity, paperId: String)]] = [:]
-        for record in index.papers {
-            let paperEntities = try readEntities(paperId: record.id)
-            for entity in paperEntities {
-                let key = methodKey(entity.canonicalKey)
-                if index.hiddenMethods.contains(key) { continue }
-                grouped[key, default: []].append((entity, record.id))
+        let grouped: [String: [(entity: MethodEntity, paperId: String)]]
+        if let cached = cachedMethodGrouped {
+            grouped = cached
+        } else {
+            var built: [String: [(entity: MethodEntity, paperId: String)]] = [:]
+            for record in index.papers {
+                let paperEntities = try readEntities(paperId: record.id)
+                for entity in paperEntities {
+                    let key = methodKey(entity.canonicalKey)
+                    if index.hiddenMethods.contains(key) { continue }
+                    built[key, default: []].append((entity, record.id))
+                }
             }
+            cachedMethodGrouped = built
+            grouped = built
         }
 
         var items: [MethodIndexItem] = []
@@ -762,6 +954,7 @@ actor PaperLibrary {
         let keys = try methodIndex(category: id).map(\.id)
         index.hiddenMethods = Array(Set(index.hiddenMethods).union(keys)).sorted()
         index.methodGroups.removeAll { $0.id == id }
+        invalidateMethodIndexCache()
         try persistIndex()
     }
 
@@ -796,6 +989,7 @@ actor PaperLibrary {
             throw PipelineError("方法条目已不存在。", .internalError)
         }
         index.hiddenMethods.append(key)
+        invalidateMethodIndexCache()
         try persistIndex()
     }
 
@@ -811,6 +1005,7 @@ actor PaperLibrary {
         for key in unique where key != target { index.methodAliases[key] = target }
         index.methodContent[target] = MethodIndexContent(name: title, category: kept.category,
             definitionZh: definitionZh.trimmingCharacters(in: .whitespacesAndNewlines))
+        invalidateMethodIndexCache()
         try persistIndex()
     }
 
@@ -867,6 +1062,17 @@ actor PaperLibrary {
         try LibraryFiles.writeJSON(notes, to: notesFile(paperId), encoder: encoder)
     }
 
+    func updateNote(paperId: String, note: Note) throws {
+        try requirePaper(paperId)
+        var existing = try notes(paperId: paperId)
+        if let index = existing.firstIndex(where: { $0.id == note.id }) {
+            existing[index] = note
+        } else {
+            existing.insert(note, at: 0)
+        }
+        try LibraryFiles.writeJSON(existing, to: notesFile(paperId), encoder: encoder)
+    }
+
     // MARK: - Reader annotation sidecar
 
     func readerAnnotations(paperId: String) throws -> [String: ReaderNodeAnnotation] {
@@ -896,13 +1102,17 @@ actor PaperLibrary {
         UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
     }
 
-    /// RFC3339 UTC(毫秒 + Z),与后端时间戳列同宽,保证字符串排序稳定。
-    static func now() -> String {
+    private static let nowFormatterLock = OSAllocatedUnfairLock<DateFormatter>(initialState: {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
         formatter.timeZone = TimeZone(identifier: "UTC")
-        return formatter.string(from: Date())
+        return formatter
+    }())
+
+    /// RFC3339 UTC(毫秒 + Z),与后端时间戳列同宽,保证字符串排序稳定。
+    static func now() -> String {
+        nowFormatterLock.withLock { $0.string(from: Date()) }
     }
 
     /// 论文块 ID:`b<论文ID前6位>-<四位序号>`,对话引用 [b00xx] 的取值来源。
@@ -923,6 +1133,79 @@ actor PaperLibrary {
         }
         return output.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
     }
+
+    /// 跨论文方法/工具链/基准别名规范化（`AnalysisEngine` 与 `LiteratureRelations` 共用唯一规则）。
+    nonisolated static func canonicalMethodKey(_ raw: String) -> String {
+        let collapsed = canonicalKey(raw)
+            .split(separator: "_")
+            .filter { !$0.isEmpty }
+            .joined(separator: "_")
+        if let mapped = methodAliasMap[collapsed] {
+            return mapped
+        }
+        if collapsed.hasPrefix("ecfp"), collapsed.dropFirst(4).allSatisfy({ $0.isNumber || $0 == "_" }) {
+            return "ecfp"
+        }
+        return collapsed
+    }
+
+    private static let methodAliasMap: [String: String] = [
+        "ecfp": "ecfp",
+        "ecfp2": "ecfp",
+        "ecfp4": "ecfp",
+        "ecfp6": "ecfp",
+        "ecfp_2": "ecfp",
+        "ecfp_4": "ecfp",
+        "ecfp_6": "ecfp",
+        "morgan": "ecfp",
+        "morgan_fp": "ecfp",
+        "morgan_fingerprint": "ecfp",
+        "morgan_fingerprints": "ecfp",
+        "morgan_ecfp": "ecfp",
+        "morgan_ecfp4": "ecfp",
+        "morgan_fingerprint_ecfp4": "ecfp",
+        "ecfp4_morgan": "ecfp",
+        "extended_connectivity_fingerprint": "ecfp",
+        "extended_connectivity_fingerprints": "ecfp",
+        "circular_fingerprint": "ecfp",
+        "maccs": "maccs",
+        "maccs_keys": "maccs",
+        "maccs_fingerprint": "maccs",
+        "rdkit": "rdkit",
+        "rdkit_descriptors": "rdkit",
+        "rdkit_descriptor": "rdkit",
+        "rdkit_2d": "rdkit",
+        "rdkit_2d_descriptors": "rdkit",
+        "rdkit_fp": "rdkit",
+        "rdkit_fingerprint": "rdkit",
+        "tdc": "tdc",
+        "therapeutics_data_commons": "tdc",
+        "therapeutics_data_commons_tdc": "tdc",
+        "moleculeace": "moleculeace",
+        "molecule_ace": "moleculeace",
+        "mordred": "mordred",
+        "mordred_descriptors": "mordred",
+        "mordred_descriptor": "mordred",
+        "subgraphx": "subgraphx",
+        "subgraph_x": "subgraphx",
+        "plip": "plip",
+        "protein_ligand_interaction_profiler": "plip",
+        "moleculenet": "moleculenet",
+        "molecule_net": "moleculenet",
+        "chembl": "chembl",
+        "chembl_database": "chembl",
+        "pubchem": "pubchem",
+        "pubchem_database": "pubchem",
+        "zinc": "zinc",
+        "zinc15": "zinc",
+        "zinc20": "zinc",
+        "zinc_15": "zinc",
+        "zinc_20": "zinc",
+        "zinc250k": "zinc",
+        "zinc_250k": "zinc",
+        "qm9": "qm9",
+        "qm_9": "qm9",
+    ]
 }
 
 /// 目录里存在、索引（含回收站）中却没有对应记录的文件。

@@ -81,4 +81,58 @@ final class LLMAgentTransportTests: XCTestCase {
         try state.append(.finishReason("tool_calls"))
         XCTAssertThrowsError(try state.completedCalls())
     }
+
+    func testEmptyContentThinkingExhaustionProducesExplicitError() async throws {
+        // Streaming with reasoning_content only and finish_reason=length
+        let streamPayload = #"data: {"choices":[{"delta":{"reasoning_content":"step 1"},"finish_reason":null}]}"# + "\n\n"
+            + #"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"# + "\n\ndata: [DONE]\n\n"
+        AgentFixtureProtocol.fixture = Data(streamPayload.utf8)
+        AgentFixtureProtocol.status = 200
+        do {
+            for try await _ in LLMClient.stream(
+                messages: [["role": "user", "content": "hi"]],
+                baseURL: "https://fixture.test", apiKey: "test", model: "qwen3.8-flash-next-iq3_s",
+                maxTokens: 65536, session: session()
+            ) {}
+            XCTFail("Expected thinking-exhausted error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("思考阶段已耗尽输出上限"))
+            XCTAssertTrue(error.localizedDescription.contains("65536"))
+            XCTAssertFalse(error.localizedDescription.contains("已保留返回内容"))
+        }
+
+        // Non-streaming with reasoning_content only and finish_reason=length
+        AgentFixtureProtocol.fixture = Data(#"{"choices":[{"message":{"reasoning_content":"long think","content":""},"finish_reason":"length"}]}"#.utf8)
+        do {
+            _ = try await LLMClient.chat(
+                messages: [["role": "user", "content": "hi"]],
+                baseURL: "https://fixture.test", apiKey: "test", model: "qwen3.8-flash-next-iq3_s",
+                maxTokens: 32768, streaming: false, session: session()
+            )
+            XCTFail("Expected non-streaming thinking-exhausted error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("思考阶段已耗尽输出上限"))
+            XCTAssertTrue(error.localizedDescription.contains("32768"))
+        }
+
+        // Agent transport streaming with reasoning_content only and finish_reason=length
+        AgentFixtureProtocol.fixture = Data(streamPayload.utf8)
+        do {
+            for try await _ in LLMClient.agentResponse(
+                messages: [["role": "user", "content": "hi"]],
+                tools: [], llm: .init(baseURL: "https://fixture.test", apiKey: "test", model: "m", reasoningEffort: "high", maxTokens: 65536, streaming: true),
+                session: session()
+            ) {}
+            XCTFail("Expected agent thinking-exhausted error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("思考阶段已耗尽输出上限"))
+            XCTAssertFalse(error.localizedDescription.contains("已保留返回内容"))
+        }
+
+        // Qwen3.8 off/none mapping
+        XCTAssertEqual(
+            LLMClient.reasoningFields("off", model: "qwen3.8-flash-next-iq3_s", baseURL: "http://10.70.160.64:8080/v1")["reasoning_effort"] as? String,
+            "none"
+        )
+    }
 }

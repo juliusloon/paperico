@@ -24,7 +24,7 @@ final class MCPSchemaSnapshotTests: XCTestCase {
     func testToolSchemaMatchesSnapshot() throws {
         let tools = ReadOnlyService.tools
         // Invariants that hold regardless of the snapshot.
-        XCTAssertEqual(tools.count, 10, "The read-only tool set is append-only; removals need a deprecation note")
+        XCTAssertEqual(tools.count, 11, "The read-only tool set is append-only; removals need a deprecation note")
         XCTAssertEqual(Set(tools.map(\.name)).count, tools.count, "Tool names must be unique")
         for tool in tools {
             XCTAssertEqual(tool.annotations.readOnlyHint, true, "\(tool.name) must stay read-only")

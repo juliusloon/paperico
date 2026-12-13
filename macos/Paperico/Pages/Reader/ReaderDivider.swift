@@ -9,17 +9,35 @@ struct ReaderDivider: NSViewRepresentable {
     let label: String
     let onChange: (CGFloat) -> Void
     let onEnd: () -> Void
+    @Environment(\.palette) private var palette
 
-    func makeNSView(context: Context) -> DividerView { DividerView() }
-
-    func updateNSView(_ view: DividerView, context: Context) {
+    func makeNSView(context: Context) -> DividerView {
+        let view = DividerView()
         view.axis = axis
-        view.onChange = onChange
-        view.onEnd = onEnd
+        view.accentColor = NSColor(palette.accent)
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.splitter)
         view.setAccessibilityLabel(label)
-        view.window?.invalidateCursorRects(for: view)
+        return view
+    }
+
+    func updateNSView(_ view: DividerView, context: Context) {
+        let axisChanged = view.axis != axis
+        if axisChanged {
+            view.axis = axis
+        }
+        let nextAccent = NSColor(palette.accent)
+        if view.accentColor != nextAccent {
+            view.accentColor = nextAccent
+        }
+        view.onChange = onChange
+        view.onEnd = onEnd
+        if view.accessibilityLabel() != label {
+            view.setAccessibilityLabel(label)
+        }
+        if axisChanged {
+            view.window?.invalidateCursorRects(for: view)
+        }
     }
 
     final class DividerView: NSControl {
@@ -27,6 +45,11 @@ struct ReaderDivider: NSViewRepresentable {
         // its complete drag sequence, including the first click before any motion.
         override var mouseDownCanMoveWindow: Bool { false }
         var axis: Axis = .horizontal
+        var accentColor: NSColor = .controlAccentColor {
+            didSet {
+                if origin != nil, oldValue != accentColor { needsDisplay = true }
+            }
+        }
         var onChange: ((CGFloat) -> Void)?
         var onEnd: (() -> Void)?
         private var origin: NSPoint?
@@ -44,7 +67,7 @@ struct ReaderDivider: NSViewRepresentable {
         override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
         override func draw(_ dirtyRect: NSRect) {
             guard hovered || origin != nil else { return }
-            NSColor.tertiaryLabelColor.setFill()
+            (origin != nil ? accentColor : NSColor.tertiaryLabelColor).setFill()
             let size = axis == .horizontal ? CGSize(width: 2, height: 34) : CGSize(width: 32, height: 2)
             let rect = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
                               width: size.width, height: size.height)

@@ -2,9 +2,10 @@ import {mountEvidence} from './evidence.mjs';
 import {renderMarkdown} from './markdown.mjs';
 import {attachAnnotationEditor} from './annotations.mjs';
 import {duplicateTitleIds} from './document-title.mjs';
+import {createBodyEditor, getBlockFieldValue} from './body-editor.mjs';
 let annotationViews = new Map(), annotations = {};
 
-let currentPaper = '', blocks = [], rowMap = new Map(), style = {}, initialProgress = 0;
+let currentPaper = '', currentPaperMeta = null, blocks = [], rowMap = new Map(), style = {}, initialProgress = 0;
 let outlineShown = null, outlineTransition = null, lastOutlineWidth = 250;
 const send = message => window.webkit?.messageHandlers.reader?.postMessage({...message, paperId: currentPaper});
 const element = (tag, className, text) => {
@@ -15,6 +16,36 @@ const element = (tag, className, text) => {
 function rich(source, className = '') {
   const node = element('div', `rich ${className}`); node.innerHTML = renderMarkdown(source); return node;
 }
+function editableRich(source, className, field) {
+  const text = source ?? '';
+  const node = rich(text, className);
+  node.dataset.editField = field;
+  if (!String(text).trim()) node.dataset.emptyEdit = 'true';
+  return node;
+}
+function renderEditableField(block, field, targetEl) {
+  const raw = getBlockFieldValue(block, field);
+  if (!String(raw).trim()) {
+    targetEl.innerHTML = '';
+    targetEl.dataset.emptyEdit = 'true';
+    return;
+  }
+  delete targetEl.dataset.emptyEdit;
+  if (field === 'latex') {
+    const clean = raw.trim().replace(/^\$\$|\$\$$/g, '');
+    targetEl.innerHTML = renderMarkdown(`$$\n${clean}\n$$`);
+  } else {
+    targetEl.innerHTML = renderMarkdown(raw);
+  }
+}
+const bodyEditor = createBodyEditor({
+  container: document.getElementById?.('paper') ?? null,
+  getBlocks: () => blocks,
+  getRowMap: () => rowMap,
+  getMode: () => style.mode || 'bilingual',
+  renderField: renderEditableField,
+  send,
+});
 function safeTable(source) {
   const parsed = new DOMParser().parseFromString(source, 'text/html');
   const allowed = new Set(['TABLE','THEAD','TBODY','TFOOT','TR','TD','TH','CAPTION','SUP','SUB','B','I','EM','STRONG','BR']);
@@ -45,7 +76,14 @@ function outline(block, index, entities, entry) {
   surface.append(element('span','node-meta',role + (block.page_idx == null ? '' : ` · P${block.page_idx + 1}`)));
   const generatedTitle = entry?.title || (heading ? block.text_zh || block.text_original || block.section_title : block.one_liner || block.text_zh || block.text_original);
   const title = element('strong','',generatedTitle); button.append(title);
-  button.addEventListener('click', () => jump(block.id)); surface.append(button); node.append(surface);
+  button.addEventListener('click', () => {
+    if (bodyEditor.isActive()) {
+      bodyEditor.commitActive();
+      annotationViews.get(block.id)?.begin('title');
+    } else {
+      jump(block.id);
+    }
+  }); surface.append(button); node.append(surface);
   const chips = element('div','entity-chips');
   for (const id of block.entity_refs ?? []) {
     const entity = entities.get(id); if (!entity) continue;
@@ -61,8 +99,8 @@ function content(block) {
   if (block.kind === 'section_heading') {
     const section = element('section','section-heading'); section.append(element('span','section-mark','§'));
     const heading = element('div','');
-    heading.append(rich(block.text_original || block.section_title,'original heading-original'));
-    if (block.text_zh) heading.append(rich(block.text_zh,'translation heading-translation'));
+    heading.append(editableRich(block.text_original || block.section_title,'original heading-original','text_original'));
+    heading.append(editableRich(block.text_zh,'translation heading-translation','text_zh'));
     section.append(heading); cell.append(section); return cell;
   }
   if (['figure','table'].includes(block.kind)) {
@@ -71,12 +109,14 @@ function content(block) {
     else if (block.image_path) {
       const image = element('img','paper-image'); image.src = `paperico-image://block/${encodeURIComponent(block.id)}`;
       image.alt = block.caption_zh || block.caption_original || '论文图表'; image.loading = 'lazy';
-      image.addEventListener('click', () => send({type:'figure',blockId:block.id}));
+      image.addEventListener('click', () => { if (!bodyEditor.isActive()) send({type:'figure',blockId:block.id}); });
       image.addEventListener('load',scheduleProgress); figure.append(image);
     }
     const caption = element('figcaption','');
-    if (block.caption_original) caption.append(rich(block.caption_original,'original'));
-    if (block.caption_zh || block.text_zh) caption.append(rich(block.caption_zh || block.text_zh,'translation'));
+    if (block.caption_original) caption.append(editableRich(block.caption_original,'original','caption_original'));
+    if (block.caption_zh || block.text_zh || block.caption_original) {
+      caption.append(editableRich(block.caption_zh || block.text_zh,'translation','caption_zh'));
+    }
     figure.append(caption);
     if (block.core_takeaways?.length) {
       const aside = element('aside','takeaways'); aside.append(element('strong','','图表要点'));
@@ -87,26 +127,27 @@ function content(block) {
   if (block.kind === 'equation') {
     const equation = element('div','paper-equation');
     const latex = (block.latex || '').trim().replace(/^\$\$|\$\$$/g,'');
-    equation.append(rich(`$$\n${latex}\n$$`));
-    if (block.plain_explanation) equation.append(rich(block.plain_explanation,'explanation'));
+    const eqNode = rich(`$$\n${latex}\n$$`);
+    eqNode.dataset.editField = 'latex';
+    if (!latex) eqNode.dataset.emptyEdit = 'true';
+    equation.append(eqNode);
+    equation.append(editableRich(block.plain_explanation,'explanation','plain_explanation'));
     cell.append(equation); return cell;
   }
   const paragraph = element('div','paragraph');
-  if (block.text_original) paragraph.append(rich(block.text_original,'original'));
-  if (block.text_zh) paragraph.append(rich(block.text_zh,'translation'));
+  paragraph.append(editableRich(block.text_original,'original','text_original'));
+  paragraph.append(editableRich(block.text_zh,'translation','text_zh'));
   cell.append(paragraph); return cell;
 }
-window.papericoLoad = payload => {
-  const paper = payload.paper; currentPaper = paper.id;
-  annotations = payload.annotations ?? {}; annotationViews.clear();
-  const excluded = new Set(payload.excluded_block_ids ?? []);
-  blocks = payload.blocks.map(block => excluded.has(block.id)
+function renderDocumentRows(paper, rawBlocks, excludedIds, rawOutlineEntries, rawEntities, rawEvidence) {
+  annotationViews.clear();
+  const excluded = new Set(excludedIds ?? []);
+  blocks = rawBlocks.map(block => excluded.has(block.id)
     ? {...block,text_zh:'',caption_zh:'',plain_explanation:'',core_takeaways:[]} : block);
-  initialProgress = payload.progress || 0; rowMap.clear();
-  window.getSelection()?.removeAllRanges(); send({type:'selectionChanged'});
-  const entities = new Map(payload.entities.map(x => [x.id,x]));
+  rowMap.clear();
+  const entities = new Map((rawEntities ?? []).map(x => [x.id,x]));
   const duplicateTitles = duplicateTitleIds(paper, blocks);
-  const outlines = new Map((payload.outline_entries ?? []).filter(x => !duplicateTitles.has(x.block_id)).map(x => [x.block_id, x]));
+  const outlines = new Map((rawOutlineEntries ?? []).filter(x => !duplicateTitles.has(x.block_id)).map(x => [x.block_id, x]));
   const lastOutlineId = [...outlines.keys()].at(-1);
   const article = document.getElementById('paper'); article.replaceChildren();
   const row = element('div','document-row header-row');
@@ -131,12 +172,55 @@ window.papericoLoad = payload => {
     rowMap.set(block.id,row); article.append(row);
   }
   const footer = element('div','document-row footer-row'); footer.append(element('span',''),element('footer','content','论文结束')); article.append(footer);
-  window.papericoEvidence(payload.evidence ?? []);
+  window.papericoEvidence(rawEvidence ?? []);
+}
+window.papericoLoad = payload => {
+  const paper = payload.paper; currentPaper = paper.id; currentPaperMeta = paper;
+  currentPaperMeta._entities = payload.entities ?? [];
+  currentPaperMeta._evidence = payload.evidence ?? [];
+  annotations = payload.annotations ?? {};
+  initialProgress = payload.progress || 0;
+  window.getSelection()?.removeAllRanges(); send({type:'selectionChanged'});
+  renderDocumentRows(paper, payload.blocks, payload.excluded_block_ids, payload.outline_entries, payload.entities, payload.evidence);
+  bodyEditor.setMode(Boolean(payload.edit_mode), payload.selected_block_ids ?? []);
   applyStyle(style);
   document.fonts.ready.then(() => requestAnimationFrame(() => {
     window.scrollTo(0, Math.max(0, document.documentElement.scrollHeight - innerHeight) * initialProgress / 100);
     scheduleProgress(); send({type:'loaded',nodes:blocks.length,math:document.querySelectorAll('.katex').length,superscripts:document.querySelectorAll('sup').length});
   }));
+};
+window.papericoSetEditMode = (active, selectedIds) => {
+  if (active) {
+    window.getSelection()?.removeAllRanges();
+    send({type:'selectionChanged'});
+    window.papericoFinishAnnotation?.(true);
+  } else {
+    window.papericoFinishAnnotation?.(false);
+  }
+  bodyEditor.setMode(Boolean(active), selectedIds ?? []);
+};
+window.papericoCommitActiveBodyEdit = () => bodyEditor.commitActive();
+window.papericoUpdateBlocks = payload => {
+  if (!currentPaperMeta) return;
+  const anchor = [...rowMap.entries()].find(([, row]) => row.getBoundingClientRect().bottom > 70);
+  const anchorId = anchor?.[0];
+  const beforeTop = anchor?.[1]?.getBoundingClientRect().top;
+  bodyEditor.cancelActive();
+  renderDocumentRows(
+    currentPaperMeta,
+    payload.blocks ?? [],
+    payload.excluded_block_ids ?? [],
+    payload.outline_entries ?? [],
+    payload.entities ?? currentPaperMeta._entities ?? [],
+    payload.evidence ?? currentPaperMeta._evidence ?? []
+  );
+  if (payload.evidence) currentPaperMeta._evidence = payload.evidence;
+  bodyEditor.setMode(Boolean(payload.edit_mode), payload.selected_block_ids ?? []);
+  if (anchorId && beforeTop != null) {
+    const nextRow = rowMap.get(anchorId);
+    if (nextRow) window.scrollBy(0, nextRow.getBoundingClientRect().top - beforeTop);
+  }
+  scheduleProgress();
 };
 window.papericoEvidence = records => {
   const anchor = [...rowMap.values()].find(row => row.getBoundingClientRect().bottom > 70);
@@ -227,10 +311,10 @@ function scheduleSelection() {
   selectionScheduled = true;
   requestAnimationFrame(() => {
     selectionScheduled = false;
-    if (pointerSelecting) { send({type:'selectionChanged'}); return; }
+    if (pointerSelecting || bodyEditor.isActive()) { send({type:'selectionChanged'}); return; }
     const selection = window.getSelection();
     const text = selection?.toString().trim();
-    if (document.activeElement?.matches('.node-editor') || !text || !selection.rangeCount) { send({type:'selectionChanged'}); return; }
+    if (document.activeElement?.matches('.node-editor,.body-inline-editor') || !text || !selection.rangeCount) { send({type:'selectionChanged'}); return; }
     const origin = selection.anchorNode?.parentElement?.closest('[data-block-id]');
     if (!origin) { send({type:'selectionChanged'}); return; }
     const rects = [...selection.getRangeAt(0).getClientRects()];

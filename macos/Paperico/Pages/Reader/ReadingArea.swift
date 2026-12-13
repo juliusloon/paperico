@@ -17,8 +17,13 @@ struct ReadingArea: View {
 
     @Environment(Router.self) private var router
     var toolsObscured = false
+    var inspectorVisible = false
+    var inspectorTab: Router.Inspector = .overview
     @Binding var leftWidth: CGFloat
+    let shellWidth: CGFloat
+    let outlineVisible: Bool
     let evidence: [ReaderEvidence]
+    var evidenceError: String = ""
     let selectedEvidence: Int
     let onEvidence: (ReaderEvidence) -> Void
 
@@ -29,7 +34,10 @@ struct ReadingArea: View {
     @State private var pdfZoom: Double = 1
     @State private var pdfState = SharedPdfState()
     let onToggleInspector: () -> Void
+    let onToggleOutline: () -> Void
     let onToggleDirectory: () -> Void
+    var onOpenChemistry: ((Router.Inspector, Bool) -> Void)? = nil
+    var onRefreshEvidence: (() -> Void)? = nil
     @AppStorage(ReaderShortcuts.storageKey) private var shortcutData = Data()
     @State private var retranslateBusy = false
     @State private var retranslateRequestedFor = ""
@@ -37,6 +45,10 @@ struct ReadingArea: View {
     @State private var confirmRetranslate = false
     @State private var retranslateStartedAt: Date?
     @State private var retranslateCompleted = false
+    @State private var blockRetranslateBusy = false
+    @State private var blockRetranslateError = ""
+    @State private var confirmDiscardBodyEdits = false
+    @State private var recoveryMode: PaperPipeline.RecoveryMode = .reparse
 
     private var paper: PaperListItem? { readerStore.paper?.paper }
     private var blocks: [Block] { readerStore.paper?.blocks ?? [] }
@@ -48,9 +60,22 @@ struct ReadingArea: View {
         return .text
     }
 
-    private var isCompact: Bool { containerWidth < LayoutBreakpoint.reader }
-    private var outlineVisible: Bool { !isCompact && !readerStore.leftPanelCollapsed }
-    private var outlineWidth: CGFloat { outlineVisible ? leftWidth : 0 }
+    private var compactEditBar: Bool { containerWidth < 680 }
+    private var moleculeEntries: [ReaderEvidence] { evidence.filter { $0.kind == .molecule } }
+    private var reactionEntries: [ReaderEvidence] { evidence.filter { $0.kind == .reaction } }
+    private let effectiveButtonSize: CGFloat = 42
+    private let effectiveIconSize: CGFloat = 16.5
+    private let effectiveSpacing: CGFloat = 7
+    private var pagePillWidth: CGFloat { viewMode == .pdf ? 90 : 78 }
+    private var zoomPillWidth: CGFloat { viewMode == .pdf ? 90 : 82 }
+    private let scaleButtonWidth: CGFloat = 24
+    private var outlineWidth: CGFloat {
+        ReaderOutlineLayout.effectiveOutlineWidth(
+            preferred: leftWidth,
+            readingWidth: containerWidth,
+            visible: outlineVisible
+        )
+    }
     private var paperProcessing: Bool {
         guard let status = paper?.statusEnum else { return false }
         return status.isActive || services.pipeline.isProcessing(paperId)
@@ -73,16 +98,6 @@ struct ReadingArea: View {
         ZStack(alignment: .top) {
             if viewMode == .text {
                 textReadingScroll
-                    .overlay(alignment: .top) {
-                        // Soften text as it moves behind the traffic lights and glass controls.
-                        let base = palette.dark ? palette.appBase : palette.gray50
-                        LinearGradient(stops: [
-                            .init(color: base, location: 0),
-                            .init(color: base.opacity(0.93), location: 0.54),
-                            .init(color: .clear, location: 1)
-                        ], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 73).allowsHitTesting(false)
-                    }
             }
             if pdfVisited, !paperId.isEmpty {
                 PdfReadingArea(
@@ -101,12 +116,15 @@ struct ReadingArea: View {
                 .allowsHitTesting(viewMode == .pdf)
                 .accessibilityHidden(viewMode != .pdf)
             }
-
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
             VStack(alignment: .trailing, spacing: 8) {
                 floatingTools
-                    .opacity(toolsObscured ? 0 : 1)
-                    .allowsHitTesting(!toolsObscured)
-                    .accessibilityHidden(toolsObscured)
+                if readerStore.bodyEditMode && viewMode == .text {
+                    bodyEditBar
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 if retranslateActive {
                     retranslationProgress.transition(.opacity)
                 }
@@ -118,29 +136,61 @@ struct ReadingArea: View {
                         .transition(.opacity)
                 }
             }
-            .padding(.top, 14)
-            .padding(.trailing, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-            .zIndex(2)
-            .allowsHitTesting(true)
-
+            .padding(.top, WorkspaceLayoutSpec.outerMargin)
+            .padding(.trailing, WorkspaceLayoutSpec.outerMargin)
+            .padding(.leading, 80)
+            .opacity(toolsObscured ? 0 : 1)
+            .allowsHitTesting(!toolsObscured)
+            .accessibilityHidden(toolsObscured)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if paper != nil {
+                floatingChemistryDock
+                    .padding(.trailing, WorkspaceLayoutSpec.outerMargin)
+                    .padding(.bottom, WorkspaceLayoutSpec.outerMargin)
+                    .opacity(toolsObscured ? 0 : 1)
+                    .allowsHitTesting(!toolsObscured)
+                    .accessibilityHidden(toolsObscured)
+            }
+        }
+        .overlay(alignment: .bottom) {
             GeometryReader { geo in
+                let clampedProgress = min(100, max(0, activeProgress.isFinite ? activeProgress : 0))
                 Rectangle()
                     .fill(palette.accent)
-                    .frame(width: geo.size.width * activeProgress / 100, height: 2)
+                    .frame(width: geo.size.width * clampedProgress / 100, height: 2)
             }
             .frame(height: 2)
-            .frame(maxHeight: .infinity, alignment: .bottom)
+            .allowsHitTesting(false)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: activeProgress)
         }
         .background(Color.clear)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: readerStore.bodyEditMode)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: retranslateActive)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: visibleRetranslateError == nil)
+        .alert("放弃未保存的正文修改？", isPresented: $confirmDiscardBodyEdits) {
+            Button("继续编辑", role: .cancel) {}
+            Button("放弃并退出", role: .destructive) {
+                cancelAndExitBodyEdit()
+            }
+        } message: {
+            Text("当前存在尚未保存的排版或文本改动，退出后将恢复为修改前的正文。")
+        }
         .alert("重新翻译这篇论文？", isPresented: $confirmRetranslate) {
             Button("取消", role: .cancel) {}
-            Button("重新翻译") { Task { await handleRetranslate() } }
+            Button("重新翻译") {
+                Task {
+                    if readerStore.bodyEditMode {
+                        let saved = await readerStore.saveBodyEdits()
+                        if !saved { return }
+                    }
+                    await handleRetranslate()
+                }
+            }
         } message: {
-            Text("将重新生成全文译文、逻辑链和论文简介，并调用已配置的模型。成功后替换现有结果；对话和笔记会保留。")
+            Text(readerStore.bodyEditMode
+                 ? "将先保存当前正文结构修改，再重新生成全文译文、逻辑链和论文简介（调用已配置的模型）。对话和笔记会保留。"
+                 : "将重新生成全文译文、逻辑链和论文简介，并调用已配置的模型。成功后替换现有结果；对话和笔记会保留。")
         }
         .onChange(of: services.pipeline.isProcessing(paperId)) { wasProcessing, processing in
             guard wasProcessing, !processing, retranslateRequestedFor == paperId else { return }
@@ -158,12 +208,19 @@ struct ReadingArea: View {
             let keys = ReaderShortcuts(data: shortcutData)
             ShortcutEventView { event in
                 guard isEnabled, !paperId.isEmpty, router.page == .reader(paperId: paperId),
+                      !readerStore.editingBodyField, !readerStore.editingAnnotation,
                       let key = ReaderKey(event), let action = keys.action(for: key) else { return false }
                 guard !event.isARepeat else { return true }
                 switch action {
                 case .outline:
-                    if isCompact || viewMode == .pdf { onToggleDirectory() }
-                    else { readerStore.toggleLeftPanel() }
+                    switch ReaderOutlineLayout.shortcutTarget(
+                        shellWidth: shellWidth,
+                        isPDF: viewMode == .pdf,
+                        outlineVisible: outlineVisible
+                    ) {
+                    case .marginOutline: onToggleOutline()
+                    case .directoryMenu: onToggleDirectory()
+                    }
                 case .inspector: onToggleInspector()
                 case .document: toggleViewMode()
                 case .language:
@@ -178,7 +235,9 @@ struct ReadingArea: View {
     }
 
     private var visibleRetranslateError: String? {
-        retranslateError.isEmpty ? backgroundRetranslateError : retranslateError
+        if !readerStore.bodyEditError.isEmpty { return readerStore.bodyEditError }
+        if !blockRetranslateError.isEmpty { return blockRetranslateError }
+        return retranslateError.isEmpty ? backgroundRetranslateError : retranslateError
     }
 
     private func hydrateLocalState() {
@@ -195,28 +254,24 @@ struct ReadingArea: View {
         pdfZoom = min(2.4, max(0.6, LocalPrefs.pdfZoom(paperId: paperId)))
         if retranslateRequestedFor != paperId {
             retranslateError = ""
+            blockRetranslateError = ""
         }
     }
 
     // MARK: floating tools
 
     private var floatingTools: some View {
-        GlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                PillIconButton(title: "返回上一个视图", icon: "chevron.backward") {
-                    if let origin = router.citationReturnPaperId, origin != paperId {
-                        router.citationReturnPaperId = nil
-                        router.openPaper(origin, in: .overview, showConversation: true)
-                    } else { router.go(router.returnPage) }
-                }.keyboardShortcut("[")
+        GlassGroup(spacing: effectiveSpacing) {
+            HStack(spacing: effectiveSpacing) {
                 PillIconButton(title: viewMode == .text ? "查看原始 PDF" : "返回文本精读",
                                icon: viewMode == .text ? Ic.fileText : Ic.fileType,
-                               active: viewMode == .pdf) { toggleViewMode() }
+                               active: viewMode == .pdf, size: effectiveButtonSize, iconSize: effectiveIconSize) { toggleViewMode() }
                     .accessibilityValue(viewMode == .pdf ? "原始 PDF" : "文本精读")
                     .accessibilityAddTraits(viewMode == .pdf ? .isSelected : [])
                 PillIconButton(title: viewMode == .pdf ? "PDF 模式不提供译文切换" : "切换原文与双语，右键选择译文",
                                icon: readerStore.bilingualMode == .original ? Ic.pilcrow : Ic.languages,
-                               active: viewMode == .text && readerStore.bilingualMode != .original) {
+                               active: viewMode == .text && readerStore.bilingualMode != .original,
+                               size: effectiveButtonSize, iconSize: effectiveIconSize) {
                     toggleLanguage()
                 }
                 .contextMenu {
@@ -227,43 +282,63 @@ struct ReadingArea: View {
                 .disabled(viewMode == .pdf)
                 .accessibilityValue(viewMode == .pdf ? "不可用" : (readerStore.bilingualMode == .original ? "原文" : (readerStore.bilingualMode == .bilingual ? "双语" : "译文")))
                 .accessibilityAddTraits(viewMode == .text && readerStore.bilingualMode != .original ? .isSelected : [])
-                Button { confirmRetranslate = true } label: {
-                    Group {
-                        if retranslateActive { SpinnerIcon(size: ControlSpec.iconSize) }
-                        else { Image.ic(Ic.refresh).font(.system(size: ControlSpec.iconSize, weight: .medium)) }
+                Button {
+                    if readerStore.bodyEditMode {
+                        Task { await saveAndExitBodyEdit() }
+                    } else {
+                        blockRetranslateError = ""
+                        readerStore.enterBodyEditMode()
                     }
-                    .foregroundStyle(retranslateActive ? palette.accent : palette.gray600)
-                    .frame(width: ControlSpec.height, height: ControlSpec.height)
+                } label: {
+                    Group {
+                        if retranslateActive || blockRetranslateBusy || readerStore.savingBodyEdits {
+                            SpinnerIcon(size: effectiveIconSize)
+                        } else {
+                            Image.ic(Ic.pencil).font(.system(size: effectiveIconSize, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle((readerStore.bodyEditMode || retranslateActive || blockRetranslateBusy) ? palette.accent : palette.gray600)
+                    .frame(width: effectiveButtonSize, height: effectiveButtonSize)
+                    .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .liquidTool(cornerRadius: ControlSpec.radius, tint: retranslateActive ? palette.accentFaint : nil)
-                .disabled(paper == nil || blocks.isEmpty || paperProcessing || retranslateBusy)
-                .help("重新翻译").accessibilityLabel("重新翻译")
-                .accessibilityValue(retranslateActive ? "正在翻译" : "")
+                .contentShape(.focusEffect, Circle())
+                .liquidTool(tint: (readerStore.bodyEditMode || retranslateActive) ? palette.accentFaint : nil)
+                .disabled(paper == nil || blocks.isEmpty || paperProcessing || retranslateBusy || viewMode == .pdf || blockRetranslateBusy || readerStore.savingBodyEdits)
+                .contextMenu {
+                    if !paperProcessing && !retranslateBusy && !blocks.isEmpty {
+                        Button("重新翻译全文") { confirmRetranslate = true }
+                    }
+                }
+                .help(viewMode == .pdf ? "请切换到文本精读模式编辑正文" : (readerStore.bodyEditMode ? "保存并退出编辑" : "编辑正文、译文与逻辑链"))
+                .accessibilityLabel(readerStore.bodyEditMode ? "保存并退出编辑" : "编辑正文")
+                .accessibilityAddTraits(readerStore.bodyEditMode ? .isSelected : [])
                 if viewMode == .pdf {
                     HStack(spacing: 0) {
                         scaleButton(icon: "chevron.left", help: "上一页") { pdfState.pdfView?.goToPreviousPage(nil) }
                             .disabled(pdfState.pageNumber <= 1)
                         Text("\(pdfState.pageNumber)/\(pdfState.pageCount)")
-                            .monospacedDigit().font(.system(size: 12, weight: .medium))
-                            .lineLimit(1).minimumScaleFactor(0.75).frame(width: 54)
+                            .monospacedDigit().font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.gray700)
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity)
                         scaleButton(icon: "chevron.right", help: "下一页") { pdfState.pdfView?.goToNextPage(nil) }
                             .disabled(pdfState.pageNumber >= pdfState.pageCount)
-                    }.frame(height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
+                    }.frame(width: pagePillWidth, height: effectiveButtonSize).liquidTool()
                 } else {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 5) {
                         ZStack {
-                            Circle().stroke(palette.gray300, lineWidth: 2)
+                            Circle().stroke(palette.gray300, lineWidth: 2.0)
                             Circle().trim(from: 0, to: activeProgress / 100)
-                                .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .stroke(palette.accent, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
                                 .rotationEffect(.degrees(-90))
-                        }.frame(width: ControlSpec.iconSize, height: ControlSpec.iconSize)
+                        }.frame(width: 15, height: 15)
                         Text("\(Int(activeProgress.rounded()))%")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(palette.gray700)
                     }
-                    .frame(width: 84, height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
+                    .frame(width: pagePillWidth, height: effectiveButtonSize).liquidTool()
                     .help("阅读进度")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("阅读进度")
@@ -277,26 +352,300 @@ struct ReadingArea: View {
                             LocalPrefs.setPdfZoom(1, paperId: paperId)
                         } label: {
                             Text("\(Int((pdfZoom * 100).rounded()))%")
-                                .frame(width: 48, height: ControlSpec.height).contentShape(Rectangle())
-                        }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).font(.system(size: 12.5, weight: .medium)).monospacedDigit()
                             .foregroundStyle(palette.gray700)
                             .help("适合宽度")
                             .accessibilityLabel("适合宽度")
                     } else {
-                        Text("\(Int(readerStore.fontSize))").font(.system(size: 12, weight: .medium))
-                            .monospacedDigit().foregroundStyle(palette.gray700).frame(width: 48)
+                        Text("\(Int(readerStore.fontSize))").font(.system(size: 12.5, weight: .medium))
+                            .monospacedDigit().foregroundStyle(palette.gray700)
+                            .frame(maxWidth: .infinity)
                     }
                     scaleButton(icon: "plus", help: "放大") { changeReadingScale(1) }.keyboardShortcut("+")
-                }.frame(width: 112, height: ControlSpec.height).liquidTool(cornerRadius: ControlSpec.radius)
+                }.frame(width: zoomPillWidth, height: effectiveButtonSize).liquidTool()
+                PillIconButton(
+                    title: inspectorVisible ? "收起论文信息与问答" : "展开论文信息与问答",
+                    icon: "sidebar.right",
+                    active: inspectorVisible,
+                    size: effectiveButtonSize,
+                    iconSize: effectiveIconSize,
+                    action: onToggleInspector
+                )
             }
         }
     }
 
+    private var floatingChemistryDock: some View {
+        GlassGroup(spacing: effectiveSpacing) {
+            HStack(spacing: effectiveSpacing) {
+                chemistryPillButton(
+                    tab: .molecules,
+                    icon: "hexagon",
+                    title: "分子档案",
+                    entries: moleculeEntries
+                )
+                chemistryPillButton(
+                    tab: .reactions,
+                    icon: "arrow.left.arrow.right",
+                    title: "反应记录",
+                    entries: reactionEntries
+                )
+            }
+        }
+        .environment(\.floatingSurface, true)
+    }
+
+    private func chemistryPillButton(
+        tab: Router.Inspector,
+        icon: String,
+        title: String,
+        entries: [ReaderEvidence]
+    ) -> some View {
+        let active = inspectorVisible && inspectorTab == tab
+        let showCount = !entries.isEmpty
+        return Button {
+            if active {
+                onOpenChemistry?(.overview, false)
+            } else if !entries.isEmpty {
+                onOpenChemistry?(tab, false)
+            } else {
+                onOpenChemistry?(tab, true)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: effectiveIconSize, weight: .medium))
+                if showCount {
+                    Text("\(entries.count)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .monospacedDigit()
+                }
+            }
+            .foregroundStyle(active ? palette.accent : palette.gray700)
+            .padding(.horizontal, showCount ? 13 : 0)
+            .frame(minWidth: effectiveButtonSize)
+            .frame(height: effectiveButtonSize)
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contentShape(.focusEffect, Capsule(style: .continuous))
+        .liquidTool(tint: active ? palette.accentFaint : nil)
+        .help("\(title)\(entries.isEmpty ? "（点击开始识别，右键查看菜单）" : "（\(entries.count) 项，右键直接定位）")")
+        .accessibilityLabel(entries.isEmpty ? title : "\(title) \(entries.count)")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .contextMenu {
+            Button("打开\(title)", systemImage: icon) {
+                onOpenChemistry?(tab, false)
+            }
+            Button("识别与任务", systemImage: "sparkles") {
+                onOpenChemistry?(tab, true)
+            }
+            if !evidenceError.isEmpty {
+                Divider()
+                Text(evidenceError)
+                Button("重新载入证据") { onRefreshEvidence?() }
+            }
+            if !entries.isEmpty {
+                Divider()
+                ForEach(entries.indices, id: \.self) { index in
+                    let entry = entries[index]
+                    Button {
+                        onEvidence(entry)
+                        if let id = entry.blocks.first { readerStore.scrollToBlock(id, centered: true) }
+                    } label: {
+                        Text(chemistryEntryLabel(entry))
+                    }
+                }
+            }
+        }
+    }
+
+    private func chemistryEntryLabel(_ entry: ReaderEvidence) -> String {
+        let page = readerStore.paper?.blocks.first { $0.id == entry.blocks.first }?.pageIdx
+        let source = page.map { "P\($0 + 1)" } ?? (entry.source == "正文" ? "未定位" : entry.source)
+        let prefix = entry.kind == .reaction ? entry.label + " · " : ""
+        return prefix + String(entry.title.prefix(48)) + " · " + source
+    }
+
+    private var bodyEditBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                bodyEditPrimaryActions
+                bodyEditSecondaryActions
+                bodyEditCancelButton
+                bodyEditDoneButton
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(spacing: 6) {
+                    bodyEditPrimaryActions
+                    bodyEditCancelButton
+                    bodyEditDoneButton
+                }
+                HStack(spacing: 6) {
+                    bodyEditSecondaryActions
+                }
+            }
+        }
+        .padding(6)
+        .liquidPanel(cornerRadius: CornerRadius.floating, elevated: true)
+        .environment(\.floatingSurface, true)
+    }
+
+    @ViewBuilder
+    private var bodyEditPrimaryActions: some View {
+        editActionButton(
+            title: compactEditBar ? "重译此段" : "重译当前段",
+            icon: Ic.refresh,
+            busy: blockRetranslateBusy,
+            disabled: readerStore.selectedEditBlockIds.isEmpty || blockRetranslateBusy || retranslateActive || readerStore.savingBodyEdits,
+            helpText: readerStore.selectedEditBlockIds.isEmpty ? "先在正文中点击选中一个或多个段落" : "使用上下文术语仅重译当前选中的段落"
+        ) {
+            Task { await handleRetranslateSelectedBlocks() }
+        }
+        editActionButton(
+            title: "重译全文",
+            icon: "arrow.triangle.2.circlepath",
+            busy: retranslateActive,
+            disabled: retranslateActive || blockRetranslateBusy || paperProcessing || readerStore.savingBodyEdits,
+            helpText: "保存当前结构调整并重新翻译整篇论文"
+        ) {
+            confirmRetranslate = true
+        }
+        editActionButton(
+            title: compactEditBar ? "合并" : "合并两段",
+            icon: "arrow.triangle.merge",
+            disabled: !readerStore.canMergeSelectedBlocks || blockRetranslateBusy || readerStore.savingBodyEdits,
+            helpText: "合并选中的两段（包含原文与翻译；按住 ⌘ 点击多段后可合并或批量重译）"
+        ) {
+            readerStore.mergeSelectedBlocks()
+        }
+    }
+
+    @ViewBuilder
+    private var bodyEditSecondaryActions: some View {
+        editIconButton(
+            title: "拆分段落",
+            icon: "scissors",
+            disabled: !readerStore.canSplitSelectedBlock || blockRetranslateBusy || readerStore.savingBodyEdits
+        ) {
+            readerStore.splitSelectedBlock()
+        }
+        editIconButton(
+            title: "切换标题 / 正文",
+            icon: "textformat.size",
+            disabled: !readerStore.canToggleSelectedHeading || blockRetranslateBusy || readerStore.savingBodyEdits
+        ) {
+            readerStore.toggleSelectedBlockHeading()
+        }
+        editIconButton(
+            title: "删除选中段落",
+            icon: Ic.trash,
+            danger: true,
+            disabled: !readerStore.canDeleteSelectedBlocks || blockRetranslateBusy || readerStore.savingBodyEdits
+        ) {
+            readerStore.deleteSelectedBlocks()
+        }
+        editIconButton(
+            title: "撤销上一步",
+            icon: "arrow.uturn.backward",
+            disabled: !readerStore.bodyEditDraft.canUndo || blockRetranslateBusy || readerStore.savingBodyEdits
+        ) {
+            readerStore.undoBodyEdit()
+        }
+    }
+
+    private var bodyEditCancelButton: some View {
+        PillIconButton(
+            title: readerStore.hasUnsavedBodyEdits ? "放弃修改并退出" : "退出编辑",
+            icon: Ic.close,
+            size: ControlSpec.height
+        ) {
+            if readerStore.hasUnsavedBodyEdits {
+                confirmDiscardBodyEdits = true
+            } else {
+                cancelAndExitBodyEdit()
+            }
+        }
+        .disabled(readerStore.savingBodyEdits || blockRetranslateBusy)
+    }
+
+    private var bodyEditDoneButton: some View {
+        Button {
+            Task { await saveAndExitBodyEdit() }
+        } label: {
+            Group {
+                if readerStore.savingBodyEdits {
+                    SpinnerIcon(size: ControlSpec.iconSize)
+                } else {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: ControlSpec.iconSize, weight: .bold))
+                }
+            }
+            .frame(width: ControlSpec.height, height: ControlSpec.height)
+            .contentShape(Circle())
+        }
+        .buttonStyle(LiquidActionButtonStyle(prominent: true, horizontalPadding: 0, verticalPadding: 0))
+        .buttonBorderShape(.circle)
+        .disabled(readerStore.savingBodyEdits || blockRetranslateBusy)
+        .help("保存并退出")
+        .accessibilityLabel("保存并退出")
+    }
+
+    private func editActionButton(
+        title: String,
+        icon: String,
+        busy: Bool = false,
+        disabled: Bool = false,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if busy {
+                    SpinnerIcon(size: 12)
+                } else {
+                    Image.ic(icon).font(.system(size: 12, weight: .medium))
+                }
+                Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            }
+            .frame(height: 22)
+        }
+        .buttonStyle(LiquidActionButtonStyle(horizontalPadding: 12, verticalPadding: 8))
+        .disabled(disabled)
+        .help(helpText)
+    }
+
+    private func editIconButton(
+        title: String,
+        icon: String,
+        danger: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image.ic(icon)
+                .font(.system(size: ControlSpec.iconSize, weight: .medium))
+                .foregroundStyle(danger && !disabled ? palette.danger : palette.gray600)
+                .frame(width: ControlSpec.height, height: ControlSpec.height)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .contentShape(.focusEffect, Circle())
+        .liquidTool()
+        .opacity(disabled ? 0.45 : 1)
+        .disabled(disabled)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
     private func scaleButton(icon: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: ControlSpec.compactIconSize, weight: .medium))
+            Image(systemName: icon).font(.system(size: 14, weight: .medium))
                 .foregroundStyle(palette.gray600)
-                .frame(width: ControlSpec.compactHeight, height: ControlSpec.height)
+                .frame(width: scaleButtonWidth, height: effectiveButtonSize)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
@@ -317,7 +666,8 @@ struct ReadingArea: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .frame(maxWidth: 420, alignment: .leading)
-        .liquidPanel()
+        .liquidPanel(cornerRadius: CornerRadius.inset, elevated: true)
+        .environment(\.floatingSurface, true)
     }
 
     private var retranslationProgress: some View {
@@ -339,7 +689,9 @@ struct ReadingArea: View {
                 ProgressView().progressViewStyle(.linear)
             }
         }
-        .padding(14).frame(maxWidth: 420, alignment: .leading).liquidPanel()
+        .padding(14).frame(maxWidth: 420, alignment: .leading)
+        .liquidPanel(cornerRadius: CornerRadius.inset, elevated: true)
+        .environment(\.floatingSurface, true)
     }
 
     // MARK: actions
@@ -349,11 +701,65 @@ struct ReadingArea: View {
     }
 
     private func toggleViewMode() {
-        let next: ReaderViewMode = viewMode == .text ? .pdf : .text
+        if viewMode == .text, readerStore.bodyEditMode {
+            Task {
+                if await readerStore.saveBodyEdits() {
+                    applyViewMode(.pdf)
+                }
+            }
+            return
+        }
+        applyViewMode(viewMode == .text ? .pdf : .text)
+    }
+
+    private func applyViewMode(_ next: ReaderViewMode) {
         viewModeOverride = next
         if next == .pdf { pdfVisited = true }
         readerStore.setViewMode(next)
         if !paperId.isEmpty { LocalPrefs.setReaderMode(next.rawValue, paperId: paperId) }
+    }
+
+    private func saveAndExitBodyEdit() async {
+        blockRetranslateError = ""
+        _ = await readerStore.saveBodyEdits()
+        if readerStore.hasUnsavedAnnotations {
+            _ = await readerStore.saveAnnotations()
+        }
+    }
+
+    private func cancelAndExitBodyEdit() {
+        blockRetranslateError = ""
+        readerStore.cancelPendingAnnotation()
+        readerStore.discardBodyEdits()
+    }
+
+    private func handleRetranslateSelectedBlocks() async {
+        guard let paper, !blockRetranslateBusy, !retranslateActive else { return }
+        readerStore.commitPendingBodyFieldEdit()
+        let targets = readerStore.selectedEditBlocks
+        guard !targets.isEmpty else { return }
+        let all = readerStore.activeBlocks
+        let firstIdx = all.firstIndex(where: { $0.id == targets.first?.id })
+        let lastIdx = all.lastIndex(where: { $0.id == targets.last?.id })
+        let contextBefore = firstIdx.flatMap { $0 > 0 ? all[$0 - 1] : nil }
+        let contextAfter = lastIdx.flatMap { $0 + 1 < all.count ? all[$0 + 1] : nil }
+        blockRetranslateBusy = true
+        blockRetranslateError = ""
+        defer { blockRetranslateBusy = false }
+        do {
+            let updates = try await services.pipeline.retranslateBlocks(
+                paperId: paper.id,
+                title: paper.displayTitle,
+                targets: targets,
+                contextBefore: contextBefore,
+                contextAfter: contextAfter
+            )
+            readerStore.applyBlockTranslations(updates)
+        } catch is CancellationError {
+            return
+        } catch {
+            blockRetranslateError = ApiFailure.wrap(error).localizedDescription
+        }
     }
 
     private func changeReadingScale(_ direction: Int) {
@@ -405,6 +811,25 @@ struct ReadingArea: View {
                 outlineWidth: outlineWidth, progress: textProgress,
                 pendingTarget: readerStore.pendingScrollTarget,
                 centered: readerStore.pendingScrollAnchorCentered,
+                bodyEditMode: readerStore.bodyEditMode,
+                editBlocks: readerStore.bodyEditDraft.blocks,
+                editRevision: readerStore.bodyEditRevision,
+                selectedEditBlockIds: readerStore.selectedEditBlockIds,
+                onBodyEditSelect: { ids, field in
+                    readerStore.setBodyEditSelection(
+                        ids,
+                        focusedField: field.flatMap { f in
+                            ids.count == 1 ? ReaderStore.FocusedEditField(blockId: ids[0], field: f) : nil
+                        }
+                    )
+                },
+                onBodyEditDraft: { blockId, field, value in
+                    readerStore.stageBodyFieldEdit(blockId: blockId, field: field, value: value)
+                },
+                onBodyEditCommit: { blockId, field, value in
+                    readerStore.commitBodyFieldEdit(blockId: blockId, field: field, value: value)
+                },
+                onBodyEditFocus: { readerStore.editingBodyField = $0 },
                 onProgress: { progress, blockId in
                     if abs(textProgress - progress) >= 0.03 { textProgress = progress }
                     if !blockId.isEmpty, readerStore.activeBlockId != blockId { readerStore.setActiveBlock(blockId) }
@@ -420,7 +845,12 @@ struct ReadingArea: View {
                 }
             )
             .overlay(alignment: .leading) {
-                if outlineVisible { outlineResizeHandle.offset(x: leftWidth - 4) }
+                if outlineVisible && !readerStore.editingAnnotation {
+                    outlineResizeHandle
+                        .padding(.top, 60)
+                        .padding(.bottom, 74)
+                        .offset(x: outlineWidth - 4)
+                }
             }
         } else if let paper, paper.statusEnum == .error {
             ScrollView { errorStage(paper: paper) }
@@ -440,11 +870,12 @@ struct ReadingArea: View {
 
     private var outlineResizeHandle: some View {
         ReaderDivider(axis: .horizontal, label: "调整逻辑链宽度") { translation in
-            if dragStartWidth == nil { dragStartWidth = leftWidth }
+            if dragStartWidth == nil { dragStartWidth = outlineWidth }
+            let maxWidth = min(390, max(190, containerWidth - ReaderOutlineLayout.minBodyWidth))
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                leftWidth = min(390, max(190, (dragStartWidth ?? leftWidth) + translation))
+                leftWidth = min(maxWidth, max(190, (dragStartWidth ?? outlineWidth) + translation))
             }
         } onEnd: {
             dragStartWidth = nil
@@ -475,6 +906,7 @@ struct ReadingArea: View {
         }
         .frame(maxWidth: 520, minHeight: 520)
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
         .padding(.top, 60)
     }
 
@@ -530,17 +962,79 @@ struct ReadingArea: View {
                 .font(.system(size: 12))
                 .lineSpacing(3)
                 .foregroundStyle(palette.danger)
+                .lineLimit(3)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: CornerRadius.inset, style: .continuous).fill(palette.danger.opacity(0.08)))
                 .fixedSize(horizontal: false, vertical: true)
-            PrimaryActionButton(title: "重新解析", systemImage: Ic.rotateCcw) {
-                Task { await handleReparse() }
+            HStack(spacing: 10) {
+                primaryRecoveryButton(for: paper)
+                Menu {
+                    if recoveryMode != .resumeAnalysis {
+                        Button("继续处理（复用已有结果）") {
+                            services.pipeline.continueAnalysis(paperId: paper.id)
+                        }
+                    }
+                    Button("本地恢复已返回结果") {
+                        services.pipeline.recoverAnalysis(paperId: paper.id)
+                    }
+                    Button("重新翻译") {
+                        services.pipeline.retranslate(paperId: paper.id)
+                    }
+                    Button("重新解析 PDF") {
+                        Task { await handleReparse() }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("更多恢复方式")
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.gray800)
+                    .padding(.horizontal, 16)
+                    .frame(height: ControlSpec.height)
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .liquidTool()
+                .disabled(paperProcessing)
             }
             .padding(.top, 10)
         }
         .frame(maxWidth: 520, minHeight: 520)
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
         .padding(.top, 60)
+        .task(id: "\(paper.id)-\(paper.status)-\(paper.errorCode ?? "")") {
+            recoveryMode = await services.pipeline.recommendedRecoveryMode(paperId: paper.id)
+        }
+    }
+
+    @ViewBuilder
+    private func primaryRecoveryButton(for paper: PaperListItem) -> some View {
+        switch recoveryMode {
+        case .resumeLocalResponse:
+            PrimaryActionButton(title: "本地恢复已返回结果", systemImage: Ic.sparkles) {
+                services.pipeline.recoverAnalysis(paperId: paper.id)
+            }
+            .disabled(paperProcessing)
+        case .resumeAnalysis:
+            PrimaryActionButton(title: "继续处理（复用已有结果）", systemImage: "play.fill") {
+                services.pipeline.continueAnalysis(paperId: paper.id)
+            }
+            .disabled(paperProcessing)
+        case .retranslate:
+            PrimaryActionButton(title: "重新翻译", systemImage: Ic.rotateCcw) {
+                services.pipeline.retranslate(paperId: paper.id)
+            }
+            .disabled(paperProcessing)
+        case .reparse:
+            PrimaryActionButton(title: "重新解析", systemImage: Ic.rotateCcw) {
+                Task { await handleReparse() }
+            }
+            .disabled(paperProcessing)
+        }
     }
 }

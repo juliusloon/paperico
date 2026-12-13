@@ -16,6 +16,7 @@ final class MCPStore {
 
     private let server: PapericoMCPServer
     private let credentials: CredentialStore
+    private var lifecycleTask: Task<Void, Never>?
     var onCredentialsRead: (() async -> Void)?
 
     init(library: PaperLibrary, credentials: CredentialStore = .shared) {
@@ -26,55 +27,76 @@ final class MCPStore {
         }
     }
 
+    private func enqueue(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = lifecycleTask
+        let next = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            self.busy = true
+            await operation()
+        }
+        lifecycleTask = next
+        Task { @MainActor [weak self] in
+            await next.value
+            guard let self, self.lifecycleTask == next else { return }
+            self.busy = false
+            self.lifecycleTask = nil
+        }
+        return next
+    }
+
     func restore() async {
         guard enabled else { return }
-        await start(allowInteraction: false)
+        let task = enqueue { [weak self] in
+            guard let self, self.enabled, !self.running else { return }
+            await self.start(allowInteraction: false)
+        }
+        await task.value
     }
 
     func setEnabled(_ value: Bool) {
-        guard !busy else { return }
         enabled = value
         UserDefaults.standard.set(value, forKey: "paperico:mcp-enabled")
-        busy = true
-        Task {
-            if value { busy = false; await start(allowInteraction: true) }
-            else {
-                busy = true
-                endpoint = ""
-                token = ""
-                error = ""
-                await server.stop()
-                busy = false
+        _ = enqueue { [weak self] in
+            guard let self else { return }
+            if self.enabled {
+                await self.start(allowInteraction: true)
+            } else {
+                self.endpoint = ""
+                self.token = ""
+                self.error = ""
+                await self.server.stop()
             }
         }
     }
 
-    func retry() { Task { await start(allowInteraction: true) } }
+    func retry() {
+        _ = enqueue { [weak self] in
+            guard let self, self.enabled, !self.running else { return }
+            await self.start(allowInteraction: true)
+        }
+    }
 
     func rotateToken() {
-        guard enabled, !busy else { return }
-        busy = true
-        Task {
+        guard enabled else { return }
+        _ = enqueue { [weak self] in
+            guard let self, self.enabled else { return }
             do {
                 let value = try Self.newToken()
-                try await credentials.write(value, to: .mcpToken)
-                endpoint = ""
-                token = ""
-                await server.stop()
-                busy = false
-                await start(allowInteraction: true)
+                try await self.credentials.write(value, to: .mcpToken)
+                self.endpoint = ""
+                self.token = ""
+                await self.server.stop()
+                await self.start(allowInteraction: true)
             } catch {
                 self.error = error.localizedDescription
-                busy = false
             }
         }
     }
 
     private func start(allowInteraction: Bool) async {
-        guard enabled, !busy, !running else { return }
-        busy = true
+        guard enabled, !running else { return }
         error = ""
-        defer { busy = false }
         do {
             let snapshot = await credentials.readAll(allowInteraction: allowInteraction)
             await onCredentialsRead?()

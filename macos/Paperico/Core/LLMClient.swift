@@ -6,6 +6,19 @@ import OSLog
 /// 已收到的响应体无人能看到,这条日志把缺口补上。
 let llmLog = Logger(subsystem: "com.paperico.app", category: "llm")
 
+/// Thrown when a completion stops with `finish_reason == "length"` after emitting partial text.
+struct LLMTruncationError: LocalizedError, Sendable {
+    let partialContent: String
+    let message: String
+
+    init(partialContent: String, message: String = "模型输出达到 token 上限，响应被截断；已保留返回内容。") {
+        self.partialContent = partialContent
+        self.message = message
+    }
+
+    var errorDescription: String? { message }
+}
+
 /// OpenAI-compatible Chat Completions 客户端(移植 backend/app/services/llm.py,
 /// 含 temperature 拒绝重试与流式 SSE 解析)。消息体直接用 JSON 字典,
 /// 以兼容多模态分片与响应格式等自由字段。
@@ -61,7 +74,7 @@ enum LLMClient {
         let data = try await postCompletions(
             payload: payload, baseURL: baseURL, apiKey: apiKey, timeout: timeout, session: session, compatibilityRetries: compatibilityRetries
         )
-        return try content(from: data)
+        return try content(from: data, maxTokens: maxTokens)
     }
 
     /// 流式补全:yield content 增量(对齐 llm.py chat_stream)。
@@ -110,6 +123,8 @@ enum LLMClient {
                         }
                         // SSE:每行 "data: {...}",取 choices[0].delta.content 增量。
                         var receivedBytes = 0
+                        var accumulated = ""
+                        var receivedReasoning = false
                         for try await line in bytes.lines {
                             try Task.checkCancellation()
                             receivedBytes += line.utf8.count + 1
@@ -120,12 +135,22 @@ enum LLMClient {
                                   let chunk = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                             if chunk["error"] != nil { throw errorResponse(statusCode: http.statusCode, body: data) }
                             guard let choices = chunk["choices"] as? [[String: Any]], let choice = choices.first else { continue }
-                            if let delta = choice["delta"] as? [String: Any],
-                               let content = delta["content"] as? String, !content.isEmpty {
-                                continuation.yield(content)
+                            if let delta = choice["delta"] as? [String: Any] {
+                                if let reasoning = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String),
+                                   !reasoning.isEmpty {
+                                    receivedReasoning = true
+                                }
+                                if let content = delta["content"] as? String, !content.isEmpty {
+                                    accumulated += content
+                                    continuation.yield(content)
+                                }
                             }
                             if choice["finish_reason"] as? String == "length" {
-                                throw LLMServiceError("模型输出达到 token 上限，响应被截断；已保留返回内容，请提高输出上限或使用更大输出容量的模型。")
+                                throw lengthLimitError(
+                                    partialContent: accumulated,
+                                    receivedReasoning: receivedReasoning,
+                                    maxTokens: maxTokens
+                                )
                             }
                         }
                         llmLog.debug("stream completed: model=\(model, privacy: .public) receivedBytes=\(receivedBytes)")
@@ -148,17 +173,18 @@ enum LLMClient {
     /// Non-streaming providers retain the same consumer interface and cancellation ownership.
     static func response(
         messages: [[String: Any]], baseURL: String, apiKey: String, model: String,
-        temperature: Double, maxTokens: Int, reasoningEffort: String?, streaming: Bool
+        temperature: Double, maxTokens: Int, reasoningEffort: String?, streaming: Bool,
+        session: URLSession = .shared
     ) -> AsyncThrowingStream<String, Error> {
         if streaming {
             return stream(messages: messages, baseURL: baseURL, apiKey: apiKey, model: model,
-                          temperature: temperature, maxTokens: maxTokens, reasoningEffort: reasoningEffort)
+                          temperature: temperature, maxTokens: maxTokens, reasoningEffort: reasoningEffort, session: session)
         }
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let content = try await chat(messages: messages, baseURL: baseURL, apiKey: apiKey, model: model,
-                                                 temperature: temperature, maxTokens: maxTokens, reasoningEffort: reasoningEffort)
+                                                 temperature: temperature, maxTokens: maxTokens, reasoningEffort: reasoningEffort, session: session)
                     continuation.yield(content)
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
@@ -169,13 +195,32 @@ enum LLMClient {
 
     // MARK: - 底层
 
+    static func lengthLimitError(partialContent: String, receivedReasoning: Bool, maxTokens: Int?) -> Error {
+        if partialContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if receivedReasoning {
+                let cap = maxTokens.map { "（\($0) tokens）" } ?? ""
+                return LLMServiceError("模型在思考阶段已耗尽输出上限\(cap)，未生成正文。请在设置中降低思考强度（如改为“低”或“中”），或在推理服务端设置思考 token 上限。")
+            }
+            return LLMServiceError("模型输出达到 token 上限且未返回正文，请检查输出上限或思考强度设置。")
+        }
+        let message = "模型输出达到 token 上限，响应被截断；已保留返回内容，请提高输出上限或使用更大输出容量的模型。"
+        if partialContent.count >= 50 {
+            return LLMTruncationError(partialContent: partialContent, message: message)
+        }
+        return LLMServiceError(message)
+    }
+
     static func reasoningFields(_ effort: String?, model: String, baseURL: String) -> [String: Any] {
-        if model.lowercased().contains("qwen3.5"), effort == "none" || effort == "off" {
+        let lower = model.lowercased()
+        if lower.contains("qwen3.5"), effort == "none" || effort == "off" {
             // Qwen's serving template needs this switch; reasoning_effort alone
             // does not select its non-thinking template. DashScope uses a flat flag.
             let host = URL(string: baseURL)?.host?.lowercased() ?? ""
             if host.contains("dashscope.aliyuncs.com") { return ["enable_thinking": false] }
             return ["chat_template_kwargs": ["enable_thinking": false]]
+        }
+        if lower.contains("qwen3.8"), effort == "none" || effort == "off" {
+            return ["reasoning_effort": "none"]
         }
         guard let effort, effort != "off" else { return [:] }
         return ["reasoning_effort": effort]
@@ -222,20 +267,31 @@ enum LLMClient {
         throw LLMServiceError("模型服务请求未完成")
     }
 
-    private static func content(from data: Data) throws -> String {
+    private static func content(from data: Data, maxTokens: Int? = nil) throws -> String {
         guard let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = payload["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any] else {
             throw LLMServiceError("模型服务响应中缺少 choices[0].message.content")
         }
-        if choices.first?["finish_reason"] as? String == "length" {
-            throw LLMServiceError("模型输出达到 token 上限，响应被截断，请提高输出上限。")
-        }
         let content = message["content"]
-        if let text = content as? String { return text }
-        if let parts = content as? [[String: Any]] {
-            return parts.compactMap { $0["text"] as? String }.joined()
+        let extracted: String?
+        if let text = content as? String {
+            extracted = text
+        } else if let parts = content as? [[String: Any]] {
+            extracted = parts.compactMap { $0["text"] as? String }.joined()
+        } else {
+            extracted = nil
         }
+        let hasReasoning = ((message["reasoning_content"] as? String)?.isEmpty == false)
+            || ((message["reasoning"] as? String)?.isEmpty == false)
+        if choices.first?["finish_reason"] as? String == "length" {
+            throw lengthLimitError(
+                partialContent: extracted ?? "",
+                receivedReasoning: hasReasoning,
+                maxTokens: maxTokens
+            )
+        }
+        if let extracted { return extracted }
         throw LLMServiceError("模型服务响应中缺少 choices[0].message.content")
     }
 
@@ -350,16 +406,45 @@ enum LLMProbe {
         let llm = AnalysisEngine.LLMConfig(baseURL: base, apiKey: apiKey, model: model, reasoningEffort: nil, temperature: 0, maxTokens: 128, streaming: false)
         do {
             var result = LLMAgentAccumulator()
+            var rawCalls: [Int: (id: String, name: String, arguments: String)] = [:]
             for try await event in LLMClient.agentResponse(messages: [["role": "user", "content": "Call paperico_capability_probe with empty arguments."]],
-                tools: [tool], llm: llm, toolChoice: ["type": "function", "function": ["name": name]], session: session, timeout: 8) {
+                tools: [tool], llm: llm, toolChoice: ["type": "function", "function": ["name": name]], session: session, timeout: 20) {
+                if case .toolCallDelta(let index, let id, let callName, let args) = event {
+                    var entry = rawCalls[index] ?? ("", "", "")
+                    entry.id += id ?? ""
+                    entry.name += callName ?? ""
+                    entry.arguments += args ?? ""
+                    rawCalls[index] = entry
+                }
                 try result.append(event)
             }
-            let calls = try result.completedCalls()
-            guard calls.count == 1, calls[0].name == name else { return false }
-            return try calls[0].decodedArguments().isEmpty
+            do {
+                let calls = try result.completedCalls()
+                guard calls.count == 1, calls[0].name == name else { return false }
+                let trimmed = calls[0].arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { return true }
+                return (try? calls[0].decodedArguments().isEmpty) ?? false
+            } catch {
+                // Some compatible providers omit `{}` and emit empty `arguments: ""`,
+                // or reject schema constraints by emitting invalid arguments (e.g. `[]`) on a completed stop.
+                let ordered = rawCalls.keys.sorted().compactMap { rawCalls[$0] }
+                if ordered.count == 1, !ordered[0].id.isEmpty, ordered[0].name == name {
+                    let trimmed = ordered[0].arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { return true }
+                    if result.finishReason != nil && result.finishReason != "length" {
+                        return false
+                    }
+                }
+                return nil
+            }
         } catch is CancellationError { return nil }
-        catch let error as URLError where error.code == .timedOut { return nil }
-        catch { return false }
+        catch is URLError { return nil }
+        catch let error as LLMServiceError {
+            let msg = error.message.lowercased()
+            if msg.contains("http 400") || msg.contains("http 422") { return false }
+            return nil
+        }
+        catch { return nil }
     }
 
     static func friendly(_ error: Error) -> String {

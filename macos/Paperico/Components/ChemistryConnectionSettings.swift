@@ -6,24 +6,38 @@ struct ChemistryConnectionSettings: View {
     @State private var baseUrl = "https://mineru.net"
     @State private var useExisting = true
     @State private var key = ""
+    @State private var showKey = false
     @State private var testing = false
     @State private var saving = false
     @State private var message = ""
     @State private var failed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("MinerU.Chem").font(.system(size: 16, weight: .semibold))
-            Text("分子识别使用独立的化学任务，提交前确认文档与范围。")
-                .font(SheetSpec.captionFont).foregroundStyle(palette.gray500)
-            TextField("服务根地址", text: $baseUrl)
-                .textFieldStyle(.plain).padding(.horizontal, 14).frame(height: ControlSpec.height)
-                .liquidInset(cornerRadius: ControlSpec.radius).accessibilityLabel("化学服务根地址")
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("MinerU.Chem")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.gray800)
+                Text("分子识别使用独立的化学任务，提交前确认文档与范围。")
+                    .font(.system(size: 12.5))
+                    .lineSpacing(4)
+                    .foregroundStyle(palette.gray500)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            field("服务根地址") {
+                FormTextField(text: $baseUrl, placeholder: "https://mineru.net")
+                    .accessibilityLabel("化学服务根地址")
+            }
             Toggle("沿用已保存的 MinerU Token", isOn: $useExisting)
+                .toggleStyle(.switch)
             if !useExisting {
-                SecureField("填写自己的 Chem Token，留空保留已存凭据", text: $key)
-                    .textFieldStyle(.plain).padding(.horizontal, 14).frame(height: ControlSpec.height)
-                    .liquidInset(cornerRadius: ControlSpec.radius)
+                field("Chem Token") {
+                    FormSecretField(
+                        text: $key,
+                        placeholder: "填写自己的 Chem Token，留空保留已存凭据",
+                        visible: $showKey
+                    )
+                }
             }
             HStack(spacing: 8) {
                 ToolbarButton(title: "保存化学服务", icon: "checkmark", busy: saving) {
@@ -43,14 +57,30 @@ struct ChemistryConnectionSettings: View {
                 }
             }
             if !message.isEmpty {
-                Text(message).font(SheetSpec.captionFont)
-                    .foregroundStyle(failed ? palette.danger : palette.gray600)
+                Text(message)
+                    .font(.system(size: 12.5))
+                    .lineSpacing(4)
+                    .foregroundStyle(failed ? palette.danger : palette.gray500)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .task {
             baseUrl = settings.chemistryConfig.baseUrl
             useExisting = settings.chemistryConfig.useMinerUToken
         }
+    }
+
+    private func field<V: View>(_ label: String, @ViewBuilder content: () -> V) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            Text(label)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(palette.gray700)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(width: 88, alignment: .leading)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func testConnection() async {
