@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme/Paperico_Visuals_Tilted.jpg" width="100%" alt="Paperico 的视觉设计——无级调节的 macOS 原生视觉界面，流畅的交互体验。">
+  <img src="assets/readme/Paperico_Visuals_Tilted.jpg" width="100%" alt="Paperico 1.4 的视觉总览——统一论文库、双语精读、方法分组、文献关系图谱与化学反应库。">
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ Paperico 是一款 macOS 原生论文精读应用。导入 PDF，用 MinerU 恢�
 **本地优先、自带 Key、无中转服务器。**
 
 <p align="center">
-  <img src="assets/readme/Paperico_Homepage.jpg" width="100%" alt="Paperico 的主页。">
+  <img src="assets/readme/Paperico_Homepage.jpg" width="100%" alt="Paperico 的统一论文库主界面：左侧项目导航与领域分布环图，顶部切换论文、文献关系与反应库三视图，正文展示继续阅读、进度环与分子/反应标记。">
 </p>
 
 ## 核心差异
@@ -73,6 +73,10 @@ Paperico 是一款 macOS 原生论文精读应用。导入 PDF，用 MinerU 恢�
 | AI 代理访问 | — | — | 只读 MCP 服务器：11 个工具 + 6 类论文资源，localhost + 钥匙串 Token |
 | 数据与模型 | 本地文件 | 厂商云 | 沙盒 + 钥匙串 + 你自己的端点（支持分角色模型覆盖） |
 
+<p align="center">
+  <img src="assets/readme/Paperico_Reading.jpg" width="100%" alt="Paperico 的双语精读界面：左侧逻辑链大纲与浮层导航，中间重排版双语正文、离线 KaTeX 公式、顶部内联编辑工具栏与段旁分子标记，右侧论文简报与证据对话面板。">
+</p>
+
 ## 你能得到什么
 
 - **统一论文库**：共享项目与领域筛选及领域分布环图，内置「论文」「文献关系」「反应库」三视图；支持搜索（含分子代号、分子式、SMILES）、排序、多选移动、PDF 去重、Zotero 导入，以及 BibTeX（`.bib`）、RIS（`.ris`）和批量 Markdown 笔记导出。
@@ -90,7 +94,7 @@ Paperico 是一款 macOS 原生论文精读应用。导入 PDF，用 MinerU 恢�
 详见[更新说明](docs/releases/v1.4.0.md)与[仓库分析与架构说明](docs/architecture.md)。
 
 <p align="center">
-  <img src="assets/readme/Paperico_Reading.jpg" width="100%" alt="Paperico 的阅读页面。">
+  <img src="assets/readme/Paperico_Methods.jpg" width="100%" alt="Paperico 的跨论文方法分组界面：左侧 8 个预设方法分组与方法分布环图，右侧按定义、出处论文与分组标签归并展示跨文献方法索引。">
 </p>
 
 ## 运行

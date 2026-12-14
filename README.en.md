@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme/Paperico_Visuals_Tilted.jpg" width="100%" alt="Paperico's visual design — a continuously adjustable native macOS interface with fluid interactions.">
+  <img src="assets/readme/Paperico_Visuals_Tilted.jpg" width="100%" alt="Paperico 1.4 visual overview — unified library, bilingual reader, method groups, literature relations graph and chemistry reactions library.">
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@ connects directly to the services you configure. **Local-first, bring-your-own-k
 server.**
 
 <p align="center">
-  <img src="assets/readme/Paperico_Homepage.jpg" width="100%" alt="Paperico's home page.">
+  <img src="assets/readme/Paperico_Homepage.jpg" width="100%" alt="Paperico's unified library home view: project sidebar and domain distribution ring on the left, Papers/Relations/Reactions view switchers at the top, and paper rows with reading progress rings and molecule/reaction badges.">
 </p>
 
 ## Why it's different
@@ -88,6 +88,10 @@ the translation, chat citations, method cards and annotations.
 | AI agent access | — | — | read-only MCP server: 11 tools + 6 paper resource kinds, localhost + Keychain token |
 | Data & models | local files | vendor cloud | sandbox + Keychain, your own endpoints (with per-role overrides) |
 
+<p align="center">
+  <img src="assets/readme/Paperico_Reading.jpg" width="100%" alt="Paperico's bilingual reader: logic-chain outline and floating navigation on the left, re-typeset bilingual text with offline KaTeX, floating inline-editing toolbar and margin molecule badge in the center, and paper brief plus persistent evidence chat on the right.">
+</p>
+
 ## What you get
 
 - **Unified Library** — shared project/domain sidebar and domain distribution ring across three lenses (**Papers**, **Relations**, **Reactions**); search (including molecule labels, formulas and SMILES), sorting, bulk moves, PDF deduplication, Zotero import, plus **BibTeX (`.bib`)**, **RIS (`.ris`)** and batch **Markdown note (`.md`)** exports.
@@ -105,7 +109,7 @@ the translation, chat citations, method cards and annotations.
 See the [release notes](docs/releases/v1.4.0.md) and the [architecture review](docs/architecture.md).
 
 <p align="center">
-  <img src="assets/readme/Paperico_Reading.jpg" width="100%" alt="Paperico's reading view.">
+  <img src="assets/readme/Paperico_Methods.jpg" width="100%" alt="Paperico's cross-paper method groups view: eight preset method groups and a method distribution ring on the left, paired with searchable cross-paper method entries, definitions, paper links and category pills on the right.">
 </p>
 
 ## Run
